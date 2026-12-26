@@ -96,7 +96,7 @@ public static class Core {
 			"Volume of the speaker in the DualSense, for sounds the game sends to the controller. Connect the controller with a USB cable. System, Health says if it was found."),
 		S("Game", "Controller", "pad_vibration", "Controller vibration", Kind.App, "", "|0|25|50|75", "Emulator default (100%)|Off|25%|50%|75%", "Strength of the DualSense vibration."),
 		S("Game", "Launcher", "update", "Automatic updates", Kind.App, "on", "off|on", No,
-			"Looks for a new BULY at every start, installs it and starts it. Set the address in System, Health, Updates."),
+			"Looks for a new BULY at every start, installs it and starts it. When it is off, use Update in System, Health."),
 		S("Game", "Launcher", "trophies", "Trophy pop-ups", Kind.Bool, "true", OnOff, No, "Trophy notifications in the game."),
 		S("Game", "Launcher", "start", "Start the game with", Kind.App, "direct", "direct|faceoff", "BULY|Faceoff",
 			"BULY starts the game by itself, with the same switches Faceoff uses. Choose Faceoff for online play."),
@@ -104,7 +104,7 @@ public static class Core {
 			"Faceoff starts the game by itself, so one press of PLAY is enough. Hold Shift during start to open the Faceoff window."),
 
 		S("Game", "Logs", "report", "Send reports by itself", Kind.App, "off", "off|crash|always", "Never|After a crash|After every game",
-			"Sends the logs, your settings and the PC check to the person who set up BULY for you. They show what caused the stutters, so the game can be tuned better for your PC. Names, folders and addresses are removed first."),
+			"Sends the logs, your settings and the PC check to a private channel of BULY. They show what caused the stutters, so the settings can be tuned better for PCs like yours. Names, folders and addresses are removed first."),
 
 		S("Performance", "Shaders", "prebuild", "Shader preparation at start", Kind.Env, "", "|45000|90000|120000", "Up to 15 s|Up to 45 s|Up to 90 s|Up to 120 s",
 			"Builds every shader the game has used before, ahead of play. Includes cutscenes you have already seen.", "Less stutter", "", "KYTY_PIPELINE_PREBUILD_MS"),
@@ -407,6 +407,13 @@ public static class Core {
 		WriteText(Path.Combine(root, Saved), Indent(Json().Serialize(All.Where(x => !x.Pref && x.Kind != Kind.File).ToDictionary(x => x.Id, x => (object)v[x.Id]))) + "\n");
 	}
 
+	public static void SelectBuild(string root, string id) { var path = Path.Combine(root, "faceoff.json"); var d = ReadObject(path); d["build"] = id; WriteText(path, Indent(Json().Serialize(d)) + "\n"); }
+	// Keys and buttons, kept where the emulator package keeps them. null = the defaults.
+	public static void SetMap(string root, string kind, IDictionary<string, string> map) {
+		var path = Path.Combine(root, "faceoff.json"); var d = ReadObject(path); var x = Child(d, "settings") ?? new Dictionary<string, object>();
+		if (map == null) x.Remove(kind); else x[kind] = map.ToDictionary(a => a.Key, a => (object)a.Value);
+		d["settings"] = x; WriteText(path, Indent(Json().Serialize(d)) + "\n");
+	}
 	// Settings from before the first change.
 	public static bool HasOriginal(string root) { return File.Exists(Path.Combine(root, Backup)); }
 	public static Dictionary<string, string> Original(string root) {
@@ -507,6 +514,13 @@ public static class Core {
 			if (Same(copy, kept)) File.Delete(copy); // only a copy of the same file, nothing foreign
 		}
 		File.Delete(kept);
+	}
+	// The player's own DLSS 5 file. The emulator looks for it in addons/dlss5/own first.
+	public static void SetDlss5(string root, string source) {
+		var x = new FileInfo(source); if (x.Length < 20 << 20 || x.Length > 1L << 30) throw new InvalidDataException("This is not nvngx_dlssnr.dll, the size does not fit.");
+		using (var f = File.OpenRead(source)) if (f.ReadByte() != 'M' || f.ReadByte() != 'Z') throw new InvalidDataException("This is not nvngx_dlssnr.dll.");
+		var v = System.Diagnostics.FileVersionInfo.GetVersionInfo(source); if (((v.FileDescription ?? "") + (v.ProductName ?? "") + (v.InternalName ?? "") + (v.OriginalFilename ?? "")).IndexOf("DLSS", StringComparison.OrdinalIgnoreCase) < 0) throw new InvalidDataException("This is not nvngx_dlssnr.dll by NVIDIA.");
+		var to = Path.Combine(root, "addons", "dlss5", "own"); Directory.CreateDirectory(to); File.Copy(source, Path.Combine(to, "nvngx_dlssnr.dll"), true);
 	}
 	public static void SetUnlocker(string root, string source) {
 		if (new FileInfo(source).Length > 64 << 20) throw new InvalidDataException("This is not MFGUnlocker.dll, the file is too big.");

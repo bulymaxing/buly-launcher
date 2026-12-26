@@ -1,0 +1,13 @@
+name: Look
+on: { push: { branches: ['test/look'] } }
+jobs:
+  look:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        run: |
+          mkdir b & copy *.cs b >nul & copy *.ttf b >nul & copy *.txt b >nul & copy README.md b >nul & copy Build.cmd b >nul
+          cd b & call Build.cmd <nul
+      - shell: powershell
+        run: installer\look.ps1

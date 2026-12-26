@@ -126,12 +126,11 @@ class MainForm : Form {
 	static readonly Color Back = Color.FromArgb(12, 11, 10), Card = Color.FromArgb(20, 18, 17), Field = Color.FromArgb(31, 28, 26),
 		Line = Color.FromArgb(48, 44, 41), Ink = Color.FromArgb(246, 242, 238), Soft = Color.FromArgb(168, 160, 152),
 		Dim = Color.FromArgb(84, 77, 72), Hot = Color.FromArgb(255, 122, 26), Hot2 = Color.FromArgb(255, 154, 76), Warn = Color.FromArgb(255, 196, 92);
-	const int W = 1180, H = 780, Top = 140, Foot = 696, SideX = 804;
+	const int W = 1180, Top = 140, SideX = 804, Strip = 28; int H = 780, Foot = 696; // a taller window gets more rows
 
-	readonly float s;
-	readonly Font logo, nav, h1, h2, body, bold, small, big, play, tile, mono;
+	float s, begin; int ox, oy; // scale, and where the content starts in the window
+	Font logo, nav, h1, h2, body, bold, small, big, play, tile, mono;
 	readonly List<Zone> zones = new List<Zone>();
-	readonly Dictionary<string, int> anchors = new Dictionary<string, int>();
 	readonly Dictionary<string, int> rows = new Dictionary<string, int>();
 	// Black window frame: Windows 11 takes an exact colour, Windows 10 at least a dark frame.
 	[DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int what, ref int value, int size);
@@ -140,7 +139,11 @@ class MainForm : Form {
 		int back = Back.R | Back.G << 8 | Back.B << 16, edge = Line.R | Line.G << 8 | Line.B << 16, soft = Dim.R | Dim.G << 8 | Dim.B << 16;
 		set(19, 1); set(20, 1); set(35, back); set(36, soft); set(34, edge);
 	}
-	protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); if (!InGame) Dark(this); }
+	protected override void OnHandleCreated(EventArgs e) {
+		base.OnHandleCreated(e); if (InGame) return;
+		Dark(this); try { var m = new Margins { Bottom = 1 }; DwmExtendFrameIntoClientArea(Handle, ref m); } catch { } // keeps the shadow
+		SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37); // the frame is counted again
+	}
 	void MakeIcon() {
 		try {
 			int n = 64; using (var bmp = new Bitmap(n, n)) {
@@ -175,7 +178,7 @@ class MainForm : Form {
 	public string Option(string id) { return disk[id]; }
 	long cache;
 	string[] backups = new string[0];
-	string tab = "Health", chip = "All"; Part[] parts = Parts.List(); bool hook, padNeeded, verifying, sending, follow = true, preparing; int logScroll, picked = -1; long logSize = -1; List<Entry> log = new List<Entry>(), lines = new List<Entry>(); DateTime? prepared;
+	string tab = "Health", chip = "All"; Part[] parts = Parts.List(); bool padNeeded, verifying, sending, follow = true, preparing; int logScroll, picked = -1; long logSize = -1; List<Entry> log = new List<Entry>(), lines = new List<Entry>(); DateTime? prepared;
 	DateTime? stamp;
 
 	static string StatePath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NHL27-Tuner.txt"); } }
@@ -185,23 +188,18 @@ class MainForm : Form {
 		this.host = host;
 		using (var g = CreateGraphics()) s = Math.Max(1f, g.DpiX / 96f);
 		var area = Screen.PrimaryScreen.WorkingArea; // the window has to fit on a small laptop too
-		s = Math.Min(s, Math.Min(area.Width / (float)(W + 16), area.Height / (float)(H + 40)));
+		s = Math.Min(s, Math.Min(area.Width / (float)(W + 16), area.Height / (float)(H + Strip + 12)));
 		var forced = Environment.GetEnvironmentVariable("TUNER_SCALE");
 		if (forced != null) s = float.Parse(forced, System.Globalization.CultureInfo.InvariantCulture);
-		var bi = FontStyle.Bold | FontStyle.Italic;
-		logo = D(25, bi, 31); nav = D(15.5f, bi, 20); h1 = D(19, FontStyle.Bold, 23); h2 = D(13.5f, FontStyle.Bold, 16); body = F(16, FontStyle.Regular);
-		bold = F(15, FontStyle.Bold); small = F(13.5f, FontStyle.Regular); big = F(40, FontStyle.Bold); play = D(21, bi, 27); tile = D(13.5f, bi, 16.5f); mono = new Font("Consolas", 13.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+		begin = s; MakeFonts();
 		Text = "BULY";
 		AutoScaleMode = AutoScaleMode.None;
-		FormBorderStyle = FormBorderStyle.FixedSingle;
-		MaximizeBox = false;
-		StartPosition = FormStartPosition.CenterScreen;
-		ClientSize = new Size(P(W), P(H));
+		if (host == null) { oy = P(Strip); FormBorderStyle = FormBorderStyle.Sizable; StartPosition = FormStartPosition.Manual; var size = new Size(P(W), P(H) + oy); Bounds = new Rectangle(area.X + (area.Width - size.Width) / 2, area.Y + (area.Height - size.Height) / 2, size.Width, size.Height); MinimumSize = new Size(P(W * .72f), P((H + Strip) * .72f)); }
 		BackColor = Back;
 		KeyPreview = true;
 		SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
 		search.BorderStyle = BorderStyle.None; search.BackColor = Field; search.ForeColor = Ink; search.Font = body;
-		search.SetBounds(P(846), P(97), P(230), P(24));
+		PlaceSearch();
 		beat.Tick += delegate { Beat(); }; if (!InGame) beat.Start();
 		untold.Tick += delegate { untold.Stop(); told = null; Invalidate(); };
 		search.TextChanged += delegate { if (page == "sys") Filter(); else { scroll = 0; page = "set"; } Invalidate(); };
@@ -215,14 +213,106 @@ class MainForm : Form {
 			ClientSize = new Size(P(W), P(H));
 			return;
 		}
+		normal = Bounds; Fit(); LoadWindow();
 		root = FindRoot();
 		Reload();
-		hud = new Hud(s, this);
+		hud = new Hud(begin, this);
 		timer.Tick += delegate { Watch(); };
 		timer.Start();
 	}
+	void MakeFonts() {
+		var bi = FontStyle.Bold | FontStyle.Italic;
+		logo = D(25, bi, 31); nav = D(15.5f, bi, 20); h1 = D(19, FontStyle.Bold, 23); h2 = D(13.5f, FontStyle.Bold, 16); body = F(16, FontStyle.Regular);
+		bold = F(15, FontStyle.Bold); small = F(13.5f, FontStyle.Regular); big = F(40, FontStyle.Bold); play = D(21, bi, 27); tile = D(13.5f, bi, 16.5f); mono = new Font("Consolas", 13.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+	}
+	void PlaceSearch() { search.SetBounds(ox + P(846), oy + P(101), P(256), P(24)); }
+
+	// --- the window: our own top edge, any size, full screen ---
+	[StructLayout(LayoutKind.Sequential)] struct Margins { public int Left, Right, Top, Bottom; }
+	[DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Margins margins);
+	[DllImport("user32.dll")] static extern int GetSystemMetrics(int what);
+	[DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, int flags);
+	bool full, sizing, kept, wasMax; Rectangle normal; FormWindowState was; // normal: the last size of the plain window
+	static string WindowPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BULY-window.txt"); } }
+	// Everything grows with the window. What is left at the sides belongs to the background.
+	void Fit() {
+		if (InGame || WindowState == FormWindowState.Minimized) return;
+		int w = ClientSize.Width, h = ClientSize.Height; if (w < 100 || h < 100) return;
+		float now = Math.Max(.5f, Math.Min(w / (float)W, h / (float)(780 + Strip)));
+		if (Math.Abs(now - s) > .0005f) { var old = new[] { logo, nav, h1, h2, body, bold, small, big, play, tile, mono }; s = now; exact.Clear(); MakeFonts(); search.Font = body; foreach (var f in old) f.Dispose(); }
+		oy = P(Strip); ox = Math.Max(0, (w - P(W)) / 2); H = Math.Max(780, (int)((h - oy) / s)); Foot = H - 84;
+		PlaceSearch(); scroll = Math.Max(0, Math.Min(scroll, Math.Max(0, content - (Foot - Top))));
+		if (page == "sys" && tab == "Logs") Filter();
+		Invalidate();
+	}
+	protected override void OnResize(EventArgs e) { base.OnResize(e); if (InGame || search == null || logo == null) return; Fit();
+		if (full || WindowState == FormWindowState.Minimized) return;
+		if (WindowState == FormWindowState.Maximized) wasMax = true;
+		else if (wasMax) { wasMax = false; Back2Normal(); }
+	}
+	// Windows Forms adds the title bar we don't have to the size when it restores the window.
+	void Back2Normal() { if (IsHandleCreated && !normal.IsEmpty) BeginInvoke((Action)delegate { if (!full && WindowState == FormWindowState.Normal) Bounds = normal; }); }
+	void Full() {
+		if (InGame) return;
+		if (!full) { was = WindowState; full = true; if (was == FormWindowState.Normal) normal = Bounds; else WindowState = FormWindowState.Normal; Bounds = Screen.FromControl(this).Bounds; }
+		else { full = false; if (!normal.IsEmpty) Bounds = normal; if (was == FormWindowState.Maximized) WindowState = was; else Back2Normal(); }
+		Fit();
+	}
+	void LoadWindow() {
+		try {
+			var x = File.ReadAllText(WindowPath).Split(' '); int w = int.Parse(x[1]), h = int.Parse(x[2]); var area = Screen.PrimaryScreen.WorkingArea;
+			if (w >= MinimumSize.Width && h >= MinimumSize.Height && w <= area.Width && h <= area.Height) Bounds = new Rectangle(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h); normal = Bounds;
+			if (x[0] == "max") WindowState = FormWindowState.Maximized; else if (x[0] == "full") kept = true;
+		} catch { }
+	}
+	void SaveWindow() {
+		try { var size = !full && WindowState == FormWindowState.Normal ? Bounds : normal; File.WriteAllText(WindowPath, (full ? "full" : WindowState == FormWindowState.Maximized ? "max" : "window") + " " + size.Width + " " + size.Height); } catch { }
+	}
+	protected override void WndProc(ref Message m) {
+		if (InGame) { base.WndProc(ref m); return; }
+		if (m.Msg == 0x83 && m.WParam != IntPtr.Zero) { // the whole window is ours, without the Windows title bar
+			if (!full && (GetWindowLong(Handle, -16) & 0x01000000) != 0) { // maximized windows reach over the screen by their frame
+				int pad = GetSystemMetrics(92), x = GetSystemMetrics(32) + pad, y = GetSystemMetrics(33) + pad;
+				Marshal.WriteInt32(m.LParam, 0, Marshal.ReadInt32(m.LParam, 0) + x); Marshal.WriteInt32(m.LParam, 4, Marshal.ReadInt32(m.LParam, 4) + y);
+				Marshal.WriteInt32(m.LParam, 8, Marshal.ReadInt32(m.LParam, 8) - x); Marshal.WriteInt32(m.LParam, 12, Marshal.ReadInt32(m.LParam, 12) - y);
+			}
+			m.Result = IntPtr.Zero; return;
+		}
+		if (m.Msg == 0x84) { m.Result = (IntPtr)Edge(PointToClient(new Point((short)((long)m.LParam & 0xFFFF), (short)((long)m.LParam >> 16 & 0xFFFF)))); return; }
+		if (m.Msg == 0x86) { m.Result = (IntPtr)1; return; } // or Windows would paint its old title bar
+		if (m.Msg == 0xA0 && hover != null) { hover = null; Invalidate(); }
+		if (m.Msg == 0x231) sizing = true;
+		if (m.Msg == 0x232) { sizing = false; if (!full && WindowState == FormWindowState.Normal) normal = Bounds; Invalidate(); }
+		base.WndProc(ref m);
+	}
+	[DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int what);
+	int Edge(Point p) { // what Windows should do there: resize, move or nothing
+		if (!full && WindowState == FormWindowState.Normal) {
+			int d = Math.Max(5, P(6)), x = p.X < d ? 0 : p.X >= ClientSize.Width - d ? 2 : 1, y = p.Y < d ? 0 : p.Y >= ClientSize.Height - d ? 2 : 1;
+			if (x != 1 || y != 1) return y == 0 ? 13 + x - (x == 1 ? 2 : x == 2 ? 1 : 0) : y == 2 ? (x == 0 ? 16 : x == 1 ? 15 : 17) : x == 0 ? 10 : 11;
+		}
+		return !full && p.Y < oy + P(84) && At(p) == null ? 2 : 1;
+	}
+	// The top edge with the three buttons, drawn last so it works over every card too.
+	void TopStrip(Graphics g) {
+		if (InGame) return;
+		int w = P(44), h = oy, right = ClientSize.Width - ox; var names = new[] { "wmin", "wmax", "wclose" }; bool big2 = full || WindowState == FormWindowState.Maximized;
+		for (int i = 0; i < 3; i++) {
+			var id = names[i]; var r = new Rectangle(right - (3 - i) * w, -oy, w, h); bool on = hover == id;
+			if (on) using (var b = new SolidBrush(i == 2 ? Color.FromArgb(214, 52, 38) : Color.FromArgb(40, 255, 226, 200))) g.FillRectangle(b, r);
+			float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f, d = 5.2f * s; var soft = g.SmoothingMode; if (i < 2) g.SmoothingMode = SmoothingMode.None;
+			using (var pen = new Pen(on ? Color.White : Covered ? Color.FromArgb(150, 150, 150) : Color.FromArgb(8, 6, 5), Math.Max(2, (float)Math.Round(2 * s))) { StartCap = i == 2 ? LineCap.Round : LineCap.Flat, EndCap = i == 2 ? LineCap.Round : LineCap.Flat }) {
+				if (i == 0) g.DrawLine(pen, (int)(cx - d), (int)cy, (int)(cx + d), (int)cy);
+				else if (i == 1 && !big2) g.DrawRectangle(pen, (int)(cx - d), (int)(cy - d), (int)(d * 2), (int)(d * 2));
+				else if (i == 1) { int k = Math.Max(3, P(3)), a = (int)(d * 2) - k; g.DrawRectangle(pen, (int)(cx - d), (int)(cy - d) + k, a, a); g.DrawLines(pen, new[] { new Point((int)(cx - d) + k, (int)(cy - d) + k), new Point((int)(cx - d) + k, (int)(cy - d)), new Point((int)(cx - d) + k + a, (int)(cy - d)), new Point((int)(cx - d) + k + a, (int)(cy - d) + a), new Point((int)(cx - d) + a, (int)(cy - d) + a) }); }
+				else { g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d); g.DrawLine(pen, cx + d, cy - d, cx - d, cy + d); }
+			}
+			g.SmoothingMode = soft;
+			Add(id, r, i == 0 ? (Action)delegate { hover = null; WindowState = FormWindowState.Minimized; } : i == 1 ? (Action)delegate { hover = null; if (full) Full(); else WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized; } : Close);
+		}
+	}
 	Font D(float px, FontStyle style, float plain) { return Wide.Make(px * s, style, plain * s); }
-	Font F(float px, FontStyle style) { return new Font("Segoe UI", px * s, style, GraphicsUnit.Pixel); }
+	Font F(float px, FontStyle style) { return new Font("Segoe UI", (float)Math.Ceiling(px * s - .01f), style, GraphicsUnit.Pixel); } // whole pixels, so measuring and drawing agree
 	int P(float x) { return (int)Math.Round(x * s); }
 	Rectangle R(float x, float y, float w, float h) { return new Rectangle(P(x), P(y), P(w), P(h)); }
 
@@ -240,7 +330,7 @@ class MainForm : Form {
 	}
 	void Say(string text, bool error) { message = text; bad = error; if (text != "" && !InGame) Journal.Add(root, text); Invalidate(); }
 	bool Dirty { get { return v.Any(x => disk[x.Key] != x.Value); } }
-	int Changed { get { return v.Count(x => def[x.Key] != x.Value && (x.Key != "report" || hook)); } }
+	int Changed { get { return v.Count(x => def[x.Key] != x.Value); } }
 
 	void Reload() {
 		if (root == null) { Say("Pick the folder with Faceoff.exe.", true); return; }
@@ -249,13 +339,13 @@ class MainForm : Form {
 			Core.LoadLearned(root); disk = Core.Load(root);
 			v = new Dictionary<string, string>(disk); past.Clear();
 			unlocker = Core.HasUnlocker(root);
-			Core.OldNames(root); try { Vault.Upgrade(root); } catch (Exception e) { Say("The key could not be encrypted: " + e.Message, true); }
+			Core.OldNames(root); foreach (var x in new[] { "nhl27-tuner-secret.dat", "nhl27-tuner-webhook.txt", "nhl27-tuner-repo.txt", "nhl27-tuner-token.txt" }) try { File.Delete(Path.Combine(root, x)); } catch { } // addresses and keys of older versions
 			ReadRun();
 			if (Core.Known == null && !InGame) try { Core.Learn(root, run, disk); } catch { } // a match played earlier
 			padNeeded = Report.PadPort(Path.Combine(root, "play_log.txt"));
-			backups = Core.Backups(root); hook = Report.GetHook(root) != null;
+			backups = Core.Backups(root);
 			if (!Running("kyty_emulator")) Journal.Archive(root);
-			VerifyParts();
+			VerifyParts(); LoadMaps();
 		} catch (Exception e) { Say(e.Message, true); }
 		Invalidate();
 	}
@@ -286,55 +376,26 @@ class MainForm : Form {
 			try { BeginInvoke((Action)delegate { sending = false; if (file == null) Say("The report could not be made: " + error, true); else then(file); }); } catch (InvalidOperationException) { }
 		});
 	}
-	// One button: with a webhook it sends the report, without one it makes the ZIP and shows it.
-	void OneReport() {
-		if (sending) return;
-		if (root != null && Report.GetHook(root) != null) { SendReport("sent by hand"); return; }
-		MakeReport(f => { Told("Saved", "Report saved. It is the marked ZIP file."); try { Process.Start("explorer.exe", "/select,\"" + f + "\""); } catch (Exception e) { Say(e.Message, true); } });
-	}
+	void OneReport() { if (!sending) SendReport("hand"); }
 	string told; readonly Timer untold = new Timer { Interval = 4000 };
 	void Told(string button, string text) { told = button; untold.Stop(); untold.Start(); Say(text, false); }
-	void ReportButton(Graphics g, Rectangle r) { Button(g, "report", sending ? "Working…" : told ?? (hook ? "Send report" : "Make a report"), r, OneReport, true); }
-	void SendReport(string why) {
-		var url = root == null ? null : Report.GetHook(root);
-		if (url == null) return;
+	void ReportButton(Graphics g, Rectangle r) { Button(g, "report", sending ? "Working…" : told ?? "Send report", r, OneReport, true); }
+	void SendReport(string why) { // crash, game or hand
 		MakeReport(file => {
-			sending = true; Say("Sending the report…", false); string folder = root, pc = Pc.Gpu + ", " + Pc.Cpu; var values = new Dictionary<string, string>(disk);
+			sending = true; Say("Sending the report…", false);
 			System.Threading.ThreadPool.QueueUserWorkItem(delegate {
-				string text; try { text = Report.Message(folder, values, why, pc); } catch { text = "BULY report: " + why; }
-				var error = Report.Send(url, file, text);
+				var error = Report.Send(file, why);
 				try { BeginInvoke((Action)delegate { sending = false; if (error == null) Told("Sent", "Report sent."); else Say("Could not send the report: " + error + ". It is saved, see Open logs folder.", true); }); } catch (InvalidOperationException) { }
 			});
 		});
 	}
-	void AskHook() {
-		if (root == null) return;
-		if (Vault.Locked(root)) { Say(hook ? "Reports are set up by the invite." : "The invite has no address for reports in it.", false); return; }
-		using (var f = new Form { Text = "Reports", ClientSize = new Size(P(560), P(150)), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MaximizeBox = false, MinimizeBox = false, BackColor = Card, ForeColor = Ink, Font = small, AutoScaleMode = AutoScaleMode.None }) {
-			f.Controls.Add(new Label { Text = "Paste the address your reports should go to. It is stored encrypted on this PC. Leave it empty to turn sending off.", Bounds = R(18, 14, 524, 40) });
-			var box = new TextBox { Bounds = R(18, 62, 524, 26), Text = Report.GetHook(root) ?? "", UseSystemPasswordChar = hook }; f.Controls.Add(box);
-			var every = new CheckBox { Text = "Send a report by itself after every game", Checked = !hook || disk["report"] == "always", Bounds = R(18, 104, 400, 28) }; f.Controls.Add(every);
-			var ok = new Button { Text = "Save", Bounds = R(442, 102, 100, 32), DialogResult = DialogResult.OK, ForeColor = Back, BackColor = Hot, FlatStyle = FlatStyle.Flat }; f.Controls.Add(ok); f.AcceptButton = ok;
-			f.HandleCreated += delegate { Dark(f); }; Dark(f);
-			if (f.ShowDialog(this) != DialogResult.OK) return;
-			var url = box.Text.Trim();
-			if (url != "" && !Report.ValidHook(url)) { Say("That address can't be used for reports.", true); return; }
-			try { Report.SetHook(root, url); hook = url != "";
-				bool auto = hook && every.Checked;
-				if (auto != (disk["report"] == "always") && !(disk["report"] == "crash" && !every.Checked)) {
-					var next = new Dictionary<string, string>(disk); next["report"] = auto ? "always" : "off";
-					if (Running("Faceoff")) { Say("Saved. Close Faceoff and turn on Send reports by itself in Game.", true); return; }
-					v["report"] = next["report"]; Store(next);
-				}
-				Say(!hook ? "Sending is off." : auto ? "Saved. A report goes out after every game." : "Saved.", false); } catch (Exception e) { Say(e.Message, true); }
-		}
-	}
+
 	// Runs the game only until the emulator has built all known shaders, then closes it.
 	void Prepare() {
 		if (game != null || !Free()) return;
 		if (Live.Stored(root) == 0) { Say("No shaders are known yet. Play one full match first, then they can be prepared.", true); return; }
 		var folder = Core.GameFolder(root);
-		if ((folder == "" || !File.Exists(Path.Combine(folder, "eboot.bin"))) && !PickGame()) return;
+		if (folder == "" || !File.Exists(Path.Combine(folder, "eboot.bin"))) { PickGame(Prepare); return; }
 		try {
 			var plain = new Dictionary<string, string>(disk); plain["frame_gen"] = "off"; plain["dlss5"] = "false"; plain["fullscreen"] = "false";
 			game = Starter.Run(root, plain, new Dictionary<string, string> { { Core.Find("prebuild").Key, "120000" } });
@@ -351,6 +412,7 @@ class MainForm : Form {
 	class Tip { public bool Ok; public string Name, Text; }
 	List<Tip> tipList; DateTime tipTime; string tipFor;
 	// Drawn on every mouse move, so the checks run at most once in 5 s.
+	const string MemoryTip = "Memory and paging file";
 	List<Tip> Advice2() {
 		var now = v["frame_gen"] + unlocker + Pc.Hz + Pc.Commit + root;
 		if (tipList == null || tipFor != now || (DateTime.Now - tipTime).TotalSeconds > 5) { tipList = MakeTips(); tipTime = DateTime.Now; tipFor = now; }
@@ -358,7 +420,7 @@ class MainForm : Form {
 	}
 	List<Tip> MakeTips() {
 		var list = new List<Tip>(); Action<bool, string, string> t = (ok, name, text) => list.Add(new Tip { Ok = ok, Name = name, Text = text });
-		if (Pc.Commit > 0) t(Pc.Commit >= 34, "Memory and paging file", Pc.Commit.ToString("0") + " GB in total" + (Pc.Commit >= 34 ? "" : ". A match needs about 28 GB, press Fix it in Faceoff"));
+		if (Pc.Commit > 0) t(Pc.Commit >= 34, MemoryTip, Pc.Commit.ToString("0") + " GB in total" + (Pc.Commit >= 34 ? "" : ". A match needs about 28 GB"));
 		if (Pc.Ram > 0) t(Pc.Ram > 15, "RAM", Pc.Ram.ToString("0") + " GB" + (Pc.Ram > 15 ? "" : ". The game needs at least 16 GB"));
 		if (Pc.MaxHz > 0) t(Pc.Hz >= Pc.MaxHz - 1 || Pc.Hz < 24, "Monitor", "Runs at " + Pc.Hz + " of " + Pc.MaxHz + " Hz" + (Pc.Hz >= Pc.MaxHz - 1 ? "" : ". Raise it in Windows, Display, Advanced display"));
 		t(!Pc.Saver, "Power plan", Pc.Saver ? "Power saver is on. Switch to Balanced or High performance" : "Not saving power");
@@ -375,16 +437,19 @@ class MainForm : Form {
 		return list;
 	}
 	bool asked; // the invite only above the finished window
-	protected override void OnShown(EventArgs e) { base.OnShown(e); if (!InGame && !asked && root != null) { asked = true; if (Program.Fresh) fresh = true; if (Program.Fresh) Say("Updated to BULY " + Updater.Version + ".", false); FirstTime(); BeginInvoke((Action)TakeInvite); } }
+	protected override void OnShown(EventArgs e) { base.OnShown(e); if (!InGame) { Fit(); if (kept) Full(); } if (!InGame && !asked && root != null) { asked = true; if (Program.Fresh) fresh = true; if (Program.Fresh) Say("Updated to BULY " + Updater.Version + ".", false); FirstTime(); BeginInvoke((Action)delegate { AskConsent(); Invalidate(); }); } }
 	// The very first time, settings are picked for this PC. The original ones stay in the Profile menu.
+	// Recommended starts borderless. The display mode is still a matter of taste: changing it does not make the profile Custom.
+	static Dictionary<string, string> Profile(string name, IDictionary<string, string> now) { var x = Core.Preset(name, now); if (name == "Recommended") x["fullscreen"] = "true"; return x; }
 	void FirstTime() {
 		if (build == null || File.Exists(Path.Combine(root, "nhl27-tuner.json"))) return;
-		var next = Core.Preset("Recommended", disk); v = next;
+		var next = Profile("Recommended", disk); v = next;
 		try { if (!Running("Faceoff") && !Running("kyty_emulator")) { Store(next); Say("Set up for your PC: " + Core.Why(next), false); } else Say(Core.Why(next) + " Save to use it.", false); } catch (Exception e) { Say(e.Message, true); }
 	}
 	void Watch() {
 		StopStep(); Install();
 		if (root != null && disk["update"] == "on" && !InGame && (DateTime.Now - lastLook).TotalHours > 3) { lastLook = DateTime.Now; Look(false); }
+		if (!InGame && root != null && !Covered) LookPack();
 		if (page == "sys" && tab == "Logs") LoadLog(false);
 		if (preparing && game != null) PrepareStep();
 		if (resume != null) { if (DateTime.Now < resume) return; resume = null; if (game == null) Play(); return; }
@@ -454,7 +519,7 @@ class MainForm : Form {
 
 	// --- in-game menu ---
 	public void OpenOver(Rectangle area) {
-		root = host.root; build = host.build; unlocker = host.unlocker; hook = host.hook; page = "set"; menu = false; sure = false; message = "";
+		root = host.root; build = host.build; unlocker = host.unlocker; page = "set"; menu = false; sure = false; message = "";
 		disk = Core.Load(root); v = new Dictionary<string, string>(disk);
 		Location = new Point(area.X + (area.Width - ClientSize.Width) / 2, Math.Max(area.Y, area.Y + (area.Height - ClientSize.Height) / 2));
 		Show(); TakeFocus(); Invalidate();
@@ -479,10 +544,13 @@ class MainForm : Form {
 		if (!Save()) return;
 		if (v["start"] == "faceoff") { OpenFaceoff(); return; }
 		var folder = Core.GameFolder(root);
-		if ((folder == "" || !File.Exists(Path.Combine(folder, "eboot.bin"))) && !PickGame()) return;
+		if (folder == "" || !File.Exists(Path.Combine(folder, "eboot.bin"))) { PickGame(Play); return; }
 		try {
-			played = new Dictionary<string, string>(v); game = Starter.Run(root, v); began = DateTime.Now; started = v["frame_gen"];
-			if (game == null) Ended(null); else Say("NHL 27 is starting. Keep BULY open for the in-game panel.", false);
+			if (!warned && NoShaders()) { first = true; menu = false; Invalidate(); return; }
+			// New shaders from the last game, or some left over from the last start: this start gets the time to build all of them.
+			int wait = NoShaders() ? 0 : shaders != null && shaders.Late > 0 ? shaders.Late : run != null && run.FirstUse >= 50 ? run.FirstUse : 0;
+			played = new Dictionary<string, string>(v); game = Starter.Run(root, v, wait > 0 ? new Dictionary<string, string> { { Core.Find("prebuild").Key, "120000" } } : null); began = DateTime.Now; started = v["frame_gen"];
+			if (game == null) Ended(null); else Say(wait > 0 ? "NHL 27 is starting and prepares " + Pane.N(wait) + " new shaders. Keep BULY open." : "NHL 27 is starting. Keep BULY open for the in-game panel.", false);
 		} catch (Exception e) { game = null; Say("Could not start the game: " + e.Message, true); }
 	}
 	// Closes the window politely, so the game and the shader list can finish writing. By force only on another click.
@@ -510,14 +578,32 @@ class MainForm : Form {
 		if (stopping && (DateTime.Now - stopped).TotalSeconds > 12) { stopping = false; force = true; timer.Interval = 3000; Say("The game does not answer. Click again to end it by force. New shaders may not be saved.", true); }
 	}
 	// --- updates ---
+	// Looks for a new version, the arrows turn meanwhile. With automatic updates off this is the way to get one.
+	int spun = 99; float turn; Rectangle UpdateBox { get { return R(878, Top + 12, 128, 38); } }
+	bool Turning { get { return looking || spun < 24; } }
+	void UpdateButton(Graphics g, Rectangle r) {
+		bool on = hover == "update"; Box(g, r, 8, Field, on || Turning ? Hot : Color.FromArgb(62, 56, 51));
+		Arrows(g, r.X + 26 * s, r.Y + r.Height / 2f, 20 * s, turn, Turning ? Hot : Ink); T(g, Turning ? "Checking…" : "Update", bold, Ink, new Rectangle(r.X + P(Turning ? 42 : 46), r.Y, r.Width - P(46), r.Height));
+		Add("update", r, delegate { if (!Turning) Look(true); });
+	}
+	void Arrows(Graphics g, float cx, float cy, float size, float angle, Color color) { // two bent arrows in a circle
+		var kept = g.Save(); g.TranslateTransform(cx, cy); g.RotateTransform(angle); g.ScaleTransform(size / 262, size / 262);
+		using (var path = new GraphicsPath()) using (var b = new SolidBrush(color)) {
+			Func<float, float, PointF> at = (x, y) => new PointF(x - 175, y - 175);
+			path.AddBeziers(new[] { at(82, 118), at(105, 80), at(135, 54), at(178, 54), at(240, 54), at(284, 92), at(288, 142) });
+			path.AddLines(new[] { at(308, 142), at(265, 204), at(222, 142), at(242, 142) });
+			path.AddBeziers(new[] { at(242, 142), at(236, 108), at(212, 88), at(180, 88), at(140, 88), at(105, 100), at(82, 118) }); path.CloseFigure();
+			g.FillPath(b, path); g.RotateTransform(180); g.FillPath(b, path);
+		}
+		g.Restore(kept);
+	}
 	bool looking; DateTime lastLook; string ready; Updater.News news;
 	void Look(bool asked) {
-		var repo = root == null ? null : Updater.GetRepo(root);
-		if (repo == null) { if (asked) AskRepo(); return; }
+		if (root == null) return;
 		if (looking || ready != null) return;
-		looking = true; string folder = root, token = Updater.GetToken(root); if (asked) Say("Looking for updates…", false);
+		looking = true; spun = 0; string folder = root; if (asked) LookPack(true); if (asked) Say("Looking for updates…", false);
 		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
-			var found = Updater.Check(repo, token); if (found != null && found.Error == null) try { BeginInvoke((Action)delegate { coming = found.Version; step = done = 0; total = found.Files.Count; menu = false; Invalidate(); }); } catch (InvalidOperationException) { }
+			var found = Updater.Check(); if (found != null && found.Error == null) try { BeginInvoke((Action)delegate { coming = found.Version; step = done = 0; total = found.Files.Count; menu = false; Invalidate(); }); } catch (InvalidOperationException) { }
 			string made = null, error = found == null ? null : found.Error;
 			if (found != null && error == null) try { made = Updater.Build(folder, found, (n, all) => { try { BeginInvoke((Action)delegate { step = n < 0 ? 1 : 0; done = n < 0 ? all : n; total = all; Invalidate(); }); } catch (InvalidOperationException) { } }); } catch (Exception e) { error = e.Message; }
 			try { BeginInvoke((Action)delegate {
@@ -534,14 +620,18 @@ class MainForm : Form {
 	}
 	// Update progress over the whole window. Stays out of the way during play and with unsaved changes, the line below is enough then.
 	string coming; int step, done, total; DateTime installAt; bool fresh;
-	bool Covered { get { return !InGame && (fresh || root == null || coming != null && game == null && !outside && !Dirty); } }
+	bool Covered { get { return !InGame && (fresh || first || picking || consent || grab != null && grab.StartsWith("pad:") || root == null || coming != null && game == null && !outside && !Dirty); } }
 	void Cover(Graphics g) {
 		zones.Clear();
-		using (var b = new SolidBrush(Color.FromArgb(205, 6, 5, 5))) g.FillRectangle(b, 0, 0, ClientSize.Width, ClientSize.Height);
+		using (var b = new SolidBrush(Color.FromArgb(205, 6, 5, 5))) g.FillRectangle(b, -ox, -oy, ClientSize.Width, ClientSize.Height);
 		if (fresh) { News(g); return; }
+		if (grab != null && grab.StartsWith("pad:")) { PadPicker(g); return; }
+		if (consent && root != null) { Consent(g); return; }
+		if (picking && root != null) { GamePicker(g); return; }
+		if (first) { FirstGame(g); return; }
 		if (coming == null) { Setup(g); return; }
 		Box(g, R(320, 196, 540, 372), 16, Card, Line);
-		bool face = root == null; T(g, face ? "SETTING UP" : "UPDATING", h2, Hot, R(356, 222, 300, 28)); T(g, face ? coming : "BULY " + coming, logo, Ink, R(356, 250, 460, 50));
+		bool face = root == null || renewing; T(g, renewing ? "UPDATING" : face ? "SETTING UP" : "UPDATING", h2, Hot, R(356, 222, 300, 28)); T(g, face ? coming : "BULY " + coming, logo, Ink, R(356, 250, 460, 50));
 		var names = face ? new[] { "Download from its GitHub page", "Unpack", "Ready" } : new[] { "Download and check", "Build for this PC", "Restart" };
 		for (int i = 0; i < 3; i++) {
 			int y = 326 + i * 48; bool was = i < step, now = i == step; var dot = R(356, y, 30, 30);
@@ -552,7 +642,7 @@ class MainForm : Form {
 			if (now) T(g, i == 0 ? done + " of " + total + (face ? " MB" : " files") : "Working…", small, Soft, R(640, y, 184, 30), One | TextFormatFlags.Right);
 		}
 		float part = step == 0 ? .7f * done / Math.Max(1, total) : step == 1 ? .82f : 1; Box(g, R(356, 482, 468, 10), 5, Field, Color.Empty); Box(g, R(356, 482, Math.Max(10, 468 * part), 10), 5, Hot, Color.Empty);
-		T(g, face ? "This happens only once. You can leave it running." : "BULY closes and opens again by itself.", small, Soft, R(356, 508, 468, 30));
+		T(g, renewing ? "Your saves, shaders and settings stay." : face ? "This happens only once. You can leave it running." : "BULY closes and opens again by itself.", small, Soft, R(356, 508, 468, 30));
 	}
 	// First start without Faceoff
 	string setupError = "";
@@ -561,7 +651,7 @@ class MainForm : Form {
 		T(g, "WELCOME", h2, Hot, R(326, 232, 300, 28)); T(g, "Let's set up BULY", logo, Ink, R(326, 260, 528, 50));
 		Para(g, "BULY runs on the free emulator package of Faceoff by Puck Peak. It can download the newest one from its official GitHub page and keep it in one hidden folder.", body, Soft, 326, 324, 528);
 		if (setupError != "") T(g, setupError, small, Warn, R(326, 410, 528, 44), TextFormatFlags.WordBreak);
-		Button(g, "getface", "Download", R(326, 480, 220, 46), GetFaceoff, true); Button(g, "haveface", "I already have it", R(558, 480, 180, 46), delegate { Browse(); if (root != null) { FirstTime(); TakeInvite(); } });
+		Button(g, "getface", "Download", R(326, 480, 220, 46), GetFaceoff, true); Button(g, "haveface", "I already have it", R(558, 480, 180, 46), delegate { Browse(); if (root != null) { FirstTime(); AskConsent(); } });
 	}
 	void GetFaceoff() {
 		if (looking) return; looking = true; setupError = ""; coming = "Emulator package"; step = done = 0; total = 1; Invalidate();
@@ -572,16 +662,88 @@ class MainForm : Form {
 			try { BeginInvoke((Action)delegate {
 				looking = false; coming = null;
 				if (home == null) setupError = "Faceoff could not be set up: " + error + ".";
-				else { root = home; try { File.WriteAllText(StatePath, root); } catch { } stamp = null; Reload(); FirstTime(); TakeInvite(); }
+				else { root = home; try { File.WriteAllText(StatePath, root); } catch { } stamp = null; Reload(); FirstTime(); AskConsent(); }
 				Invalidate();
 			}); } catch (InvalidOperationException) { }
 		});
+	}
+	// The emulator package: BULY tells about a newer one and puts it in after a click. The same way repairs the files.
+	Engine.Release newer; bool renewing; DateTime lastPack;
+	void LookPack(bool asked = false) { // by itself only with automatic updates on
+		if (root == null || !asked && (disk["update"] != "on" || (DateTime.Now - lastPack).TotalHours < 6)) return; lastPack = DateTime.Now; var here = root;
+		System.Threading.ThreadPool.QueueUserWorkItem(delegate { try { var x = Engine.Newest(); if (Engine.Newer(x.Version, Engine.Installed(here))) BeginInvoke((Action)delegate { newer = x; Invalidate(); }); } catch { } });
+	}
+	void NewPack() { RenewPack(false); }
+	void RenewPack(bool repair) {
+		if (looking || renewing || !Free()) return; if (Dirty) { Say("Save your changes first.", true); return; }
+		renewing = looking = true; coming = "Emulator package"; step = done = 0; total = 1; var here = root; var last = DateTime.MinValue; Invalidate();
+		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+			string error = null; Engine.Release got = null;
+			try { got = Engine.Newest(); Engine.Renew(here, got, (n, a, b) => { if ((DateTime.Now - last).TotalMilliseconds < 80 && a != b) return; last = DateTime.Now; try { BeginInvoke((Action)delegate { step = n; done = a; total = b; Invalidate(); }); } catch (InvalidOperationException) { } }); }
+			catch (WebException e) { error = e.Response is HttpWebResponse ? "GitHub answered " + (int)((HttpWebResponse)e.Response).StatusCode : "no connection"; } catch (Exception e) { error = e.Message; }
+			try { BeginInvoke((Action)delegate {
+				renewing = looking = false; coming = null; if (error == null) newer = null; stamp = null; packOf = "?"; try { Core.Repair(root); } catch { } Reload();
+				Say(error != null ? "The emulator could not be " + (repair ? "repaired" : "updated") + ": " + error + "." : "The emulator is " + (repair ? "repaired" : "updated to " + got.Version) + ". Your saves and shaders are untouched.", error != null);
+			}); } catch (InvalidOperationException) { }
+		});
+	}
+	// The paging file: a match needs about 28 GB of memory with it. Windows asks for the permission itself.
+	void FixMemory() {
+		const string where = @"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", all = @"?:\pagefile.sys"; string[] now;
+		try { using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(where)) now = k.GetValue("PagingFiles") as string[] ?? new string[0]; } catch (Exception e) { Say(e.Message, true); return; }
+		if (now.Length == 1 && now[0].Trim().Equals(all, StringComparison.OrdinalIgnoreCase)) { Say("Windows already manages the paging file. Restart the PC, free up space on drive C and close other large programs.", true); return; }
+		if (MessageBox.Show(this, "BULY lets Windows manage the size of the paging file, so there is enough memory for a match.\n\nWindows will ask for permission. Restart the PC afterwards.\n\nThe setting now: " + (now.Length == 0 ? "off" : string.Join(", ", now)), "Paging file", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+		try { File.WriteAllLines(Path.Combine(root, "nhl27-tuner-paging.txt"), now); } catch { }
+		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+			bool ok = false; try { using (var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "reg.exe"), "add \"HKLM\\" + where + "\" /v PagingFiles /t REG_MULTI_SZ /d \"" + all + "\" /f") { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden })) { p.WaitForExit(); ok = p.ExitCode == 0; } } catch { }
+			try { BeginInvoke((Action)delegate { Say(ok ? "Done. Restart the PC and the memory will be enough." : "The paging file was not changed.", !ok); }); } catch (InvalidOperationException) { }
+		});
+	}
+	void PickDlss5() {
+		if (!Free()) return;
+		using (var dialog = new OpenFileDialog { Title = "Pick nvngx_dlssnr.dll", Filter = "DLSS 5 (nvngx_dlssnr.dll)|*.dll" }) {
+			if (dialog.ShowDialog(this) != DialogResult.OK) return;
+			try { Core.SetDlss5(root, dialog.FileName); Say("DLSS 5 is ready. Turn it on in Graphics.", false); } catch (Exception e) { Say(e.Message, true); } VerifyParts();
+		}
 	}
 	void TidyUp() {
 		if (!Free()) return;
 		if (MessageBox.Show(this, "BULY moves Faceoff, your saves, shaders and logs into one hidden folder next to BULY.exe. Nothing is deleted.\n\nOld shortcuts to Faceoff stop working, open it from BULY instead.", "Tidy up", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
 		try { root = Engine.Tidy(root, Engine.Home); try { File.WriteAllText(StatePath, root); } catch { } stamp = null; Reload(); Say("All tidy. Only BULY.exe is left to see.", false); } catch (Exception e) { Say("Could not tidy up, everything is where it was: " + e.Message, true); }
 	}
+	// Reports go out only after a yes. Asked once, the answer can be changed in Settings, Game.
+	string AskedPath { get { return Path.Combine(root, "nhl27-tuner-asked.txt"); } }
+	bool consent;
+	void AskConsent() { try { consent = root != null && build != null && !InGame && !File.Exists(AskedPath); } catch { consent = false; } }
+	void Answer(bool yes) {
+		consent = false; try { File.WriteAllText(AskedPath, yes ? "yes" : "no"); } catch { }
+		if (yes) {
+			if (Running("Faceoff")) { v["report"] = "always"; Say("Close Faceoff and press Save to turn reports on.", true); }
+			else try { var next = new Dictionary<string, string>(disk); next["report"] = "always"; v["report"] = "always"; Store(next); Say("Thank you. A report goes out after every game.", false); } catch (Exception e) { Say(e.Message, true); }
+		} else { try { if (disk["report"] != "off" && !Running("Faceoff")) { var next = new Dictionary<string, string>(disk); next["report"] = "off"; v["report"] = "off"; Store(next); } } catch { } Say("No reports will be sent. You can turn them on in Settings, Game.", false); }
+		Invalidate();
+	}
+	void Consent(Graphics g) {
+		Box(g, R(270, 156, 640, 468), 16, Card, Line);
+		T(g, "YOUR CHOICE", h2, Hot, R(306, 182, 300, 28)); T(g, "Help make BULY better?", logo, Ink, R(306, 210, 568, 50));
+		Para(g, "BULY can send a report after every game. It shows what caused the stutters, so the settings and the shaders can be tuned better for PCs like yours.", body, Soft, 306, 266, 568);
+		var rows = new[] { new[] { "What is in it", "Game logs, your settings, FPS and stutters, graphics card, processor, memory" }, new[] { "What is not", "Your name, PC name, folders and addresses are removed before it leaves your PC" }, new[] { "Where it goes", "Through Cloudflare to a private Discord channel of BULY" } };
+		for (int i = 0; i < 3; i++) { int y = 336 + i * 60; Tick(g, 306, y + 3, 18); T(g, rows[i][0], bold, Ink, R(328, y, 546, 24)); T(g, rows[i][1], small, Soft, R(328, y + 23, 546, 22), One | TextFormatFlags.EndEllipsis); }
+		T(g, "You can change this any time in Settings, Game.", small, Soft, R(306, 520, 568, 24));
+		Button(g, "noreports", "No, thanks", R(568, 558, 142, 42), delegate { Answer(false); }); Button(g, "yesreports", "Send reports", R(722, 558, 152, 42), delegate { Answer(true); }, true);
+	}
+	// Before the very first match: why it stutters and what helps.
+	bool first, warned;
+	bool NoShaders() { try { var d = new DirectoryInfo(Path.Combine(root, "_PipelineCache")); return !d.Exists || !d.GetFiles("*.pipelines").Any(f => f.Length > 200); } catch { return false; } }
+	void FirstGame(Graphics g) {
+		Box(g, R(270, 186, 640, 408), 16, Card, Line);
+		T(g, "YOUR FIRST GAME", h2, Hot, R(306, 212, 300, 28)); T(g, "The first match will stutter", logo, Ink, R(306, 240, 568, 50));
+		Para(g, "The game makes its shaders while you play and each new one can stop the picture for a moment. BULY keeps them, so the next matches run smoother.", body, Soft, 306, 296, 568);
+		var steps = new[] { "Play one full match", "Don't skip the cutscenes, they have shaders too", "The next start prepares everything by itself" };
+		for (int i = 0; i < 3; i++) { int y = 372 + i * 44; Slant(g, R(306, y, 44, 28), false); T(g, (i + 1).ToString("00"), tile, Back, R(306, y, 44, 28), Mid); T(g, steps[i], bold, Ink, R(368, y, 506, 28)); }
+		Button(g, "nofirst", "Not now", R(600, 528, 120, 42), delegate { first = false; }); Button(g, "gofirst", "Let's play", R(732, 528, 142, 42), GoFirst, true);
+	}
+	void GoFirst() { first = false; warned = true; Play(); }
 	void News(Graphics g) {
 		var list = WhatsNew.Items; float h = 214 + list.Length * 58, top = (H - h) / 2;
 		Box(g, R(270, top, 640, h), 16, Card, Line);
@@ -597,74 +759,6 @@ class MainForm : Form {
 		var made = ready; ready = null;
 		try { Journal.Add(root, "Installing BULY " + news.Version); Updater.Swap(root, made, news); Close(); } catch (Exception e) { Say("Update failed: " + e.Message, true); }
 	}
-	Form Window(string title, int height) {
-		var f = new Form { Text = title, ClientSize = new Size(P(560), P(height)), FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent, MaximizeBox = false, MinimizeBox = false, ShowIcon = false, BackColor = Card, ForeColor = Ink, Font = small, AutoScaleMode = AutoScaleMode.None };
-		Dark(f); return f;
-	}
-	Button Press(Form f, string text, Rectangle r, bool main) { var b = new Button { Text = text, Bounds = r, ForeColor = main ? Back : Ink, BackColor = main ? Hot : Field, FlatStyle = FlatStyle.Flat }; b.FlatAppearance.BorderSize = 0; f.Controls.Add(b); if (main) { b.DialogResult = DialogResult.OK; f.AcceptButton = b; } return b; }
-	void AskRepo() {
-		if (root == null) { Say("Pick the folder with Faceoff.exe first.", true); return; }
-		if (Vault.Locked(root)) { Look(true); return; } // set by an invite, nothing to change here
-		using (var f = Window("Updates", 232)) {
-			bool has = Updater.GetToken(root) != null; bool remove = false, invite = false, discord = false;
-			f.Controls.Add(new Label { Text = "GitHub repository with BULY updates. Its owner can change what runs on this PC, so use only one you trust. Turn updates off in Game, Automatic updates.", Bounds = R(18, 14, 524, 56) });
-			var box = new TextBox { Bounds = R(18, 76, 524, 26), Text = Updater.GetRepo(root) ?? "" }; f.Controls.Add(box);
-			var note = new Label { Text = has ? "A key is saved and encrypted. Paste a new one only to replace it." : "Read-only key for a private repository (github_pat_…)", Bounds = R(18, 112, 524, 22) }; f.Controls.Add(note);
-			var key = new TextBox { Bounds = R(18, 136, 524, 26), UseSystemPasswordChar = true }; f.Controls.Add(key);
-			var give = Press(f, "Invite another PC", R(18, 182, 160, 34), false); give.Enabled = has || hook; give.Click += delegate { invite = true; f.DialogResult = DialogResult.OK; };
-			bool own = has || !string.Equals(Updater.GetRepo(root), Updater.Repo, StringComparison.OrdinalIgnoreCase); if (own) Press(f, "Reset", R(188, 182, 110, 34), false).Click += delegate { remove = true; f.DialogResult = DialogResult.OK; };
-			Press(f, "Reports", R(own ? 308 : 188, 182, 100, 34), false).Click += delegate { discord = true; f.DialogResult = DialogResult.OK; };
-			Press(f, "Save", R(442, 182, 100, 34), true);
-			if (f.ShowDialog(this) != DialogResult.OK) return;
-			if (discord) { AskHook(); return; }
-			var repo = Updater.Tidy(box.Text); var token = key.Text.Trim();
-			if (!invite && !remove && !Updater.ValidRepo(repo)) { Say("That is not a GitHub repository. Use name/repository.", true); return; }
-			if (!invite && !remove && token != "" && !Updater.ValidToken(token)) { Say("That key does not fit. Use a fine-grained key, it starts with github_pat_.", true); return; }
-			try {
-				if (invite) { GiveInvite(); return; }
-				if (remove) { Updater.SetToken(root, ""); Updater.SetRepo(root, Updater.Repo); Say("Updates are back on the BULY address. The saved address and key were removed.", false); return; }
-				Updater.SetRepo(root, repo); if (token != "") Updater.SetToken(root, token); Look(true);
-			} catch (Exception e) { Say(e.Message, true); }
-		}
-	}
-	// For another PC: the installer with the invite inside. If it can't be downloaded, at least the invite alone.
-	bool inviting;
-	void GiveInvite() {
-		if (inviting) return; inviting = true; Say("Preparing the installer with your invite…", false);
-		string folder = root, repo = Updater.GetRepo(root), token = Updater.GetToken(root), desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
-			string code = null, error = null, name = "BULY-Setup.exe"; var part = Path.Combine(Path.GetTempPath(), "buly" + Guid.NewGuid().ToString("N") + ".dat");
-			try {
-				code = Vault.MakeInvite(folder, part); var invite = File.ReadAllBytes(part);
-				try { File.WriteAllBytes(Path.Combine(desktop, name), Updater.Attach(Updater.Setup(repo, token), invite)); }
-				catch (Exception e) { error = e is WebException ? "GitHub could not be reached" : e.Message; name = Vault.Invite; File.WriteAllBytes(Path.Combine(desktop, name), invite); }
-			} catch (Exception e) { error = e.Message; code = null; } finally { try { File.Delete(part); } catch { } }
-			try { BeginInvoke((Action)delegate { inviting = false; if (code == null) Say("The invite could not be made: " + error, true); else ShowInvite(name, code, error); }); } catch (InvalidOperationException) { }
-		});
-	}
-	void ShowInvite(string name, string code, string error) {
-		using (var f = Window("Invite for another PC", 214)) {
-			f.Controls.Add(new Label { Text = error == null ? name + " is on your desktop with everything inside. Send that one file. Send this code separately, BULY asks for it on the first start. The code can't be shown again, but you can always make a new invite." :
-				"The installer could not be added (" + error + "). " + name + " is on your desktop: send it together with BULY-Setup.exe, both in one folder. Send this code separately.", Bounds = R(18, 14, 524, 66) });
-			f.Controls.Add(new TextBox { Text = code, ReadOnly = true, Font = new Font("Consolas", 24 * s, FontStyle.Bold, GraphicsUnit.Pixel), TextAlign = HorizontalAlignment.Center, BorderStyle = BorderStyle.None, BackColor = Field, ForeColor = Hot, Bounds = R(18, 96, 524, 36) });
-			Press(f, "Copy code", R(18, 160, 130, 34), false).Click += delegate { try { Clipboard.SetText(code); } catch { } }; Press(f, "Done", R(442, 160, 100, 34), true); f.ShowDialog(this);
-		}
-		Say("The invite is on your desktop: " + name + ".", false);
-	}
-	void TakeInvite() {
-		var file = Vault.FindInvite(root); if (file == null) return;
-		var note = "Type the code you got with the invite. It sets up updates and reports.";
-		while (true) using (var f = Window("BULY invite", 160)) {
-			f.Controls.Add(new Label { Text = note, Bounds = R(18, 14, 524, 40) }); var box = new TextBox { Bounds = R(18, 60, 524, 26) }; f.Controls.Add(box);
-			Press(f, "OK", R(442, 106, 100, 34), true); if (f.ShowDialog(this) != DialogResult.OK) return;
-			try {
-				if (!Vault.TakeInvite(root, file, box.Text)) { note = "That code does not fit this invite. Try again."; continue; }
-				try { File.Delete(file); } catch { }
-				hook = Report.GetHook(root) != null; if (hook && disk["report"] == "off" && !Running("Faceoff")) { var next = new Dictionary<string, string>(disk); next["report"] = "always"; v["report"] = "always"; Store(next); }
-				lastLook = DateTime.Now; Say("Everything is set up.", false); Look(true); return;
-			} catch (Exception e) { Say("The invite could not be used: " + e.Message, true); return; }
-		}
-	}
 	void OpenFaceoff() {
 		if (root == null) { Say("Pick the folder with Faceoff.exe first.", true); return; }
 		try {
@@ -672,24 +766,65 @@ class MainForm : Form {
 			Say(v["auto_start"] == "true" ? "Faceoff is starting and the game will follow. Keep BULY open." : "Faceoff is starting. Press Play NHL 27 there and keep BULY open.", false);
 		} catch (Exception e) { Say("Could not start Faceoff: " + e.Message, true); }
 	}
-	bool PickGame() {
-		if (root == null) { Say("Pick the folder with Faceoff.exe first.", true); return false; }
-		using (var dialog = new FolderBrowserDialog { Description = "Pick your NHL 27 folder, the one with eboot.bin" }) {
-			if (dialog.ShowDialog(this) != DialogResult.OK) return false;
-			if (!File.Exists(Path.Combine(dialog.SelectedPath, "eboot.bin"))) { Say("That folder has no eboot.bin.", true); return false; }
-			try { Core.SetGameFolder(root, dialog.SelectedPath); Say("Game folder saved.", false); return true; } catch (Exception e) { Say(e.Message, true); return false; }
+	// Picks the game: BULY looks for it on the drives and shows what it found.
+	bool picking, searching; Action after; readonly List<string> games = new List<string>(); string pickError = "";
+	void PickGame(Action then = null) {
+		if (root == null) { Say("Pick the folder with Faceoff.exe first.", true); return; }
+		picking = true; menu = false; after = then; pickError = ""; Invalidate();
+		if (searching) return; searching = true; games.Clear();
+		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+			try { Finder.Everywhere(dir => { try { BeginInvoke((Action)delegate { if (!games.Contains(dir)) games.Add(dir); Invalidate(); }); } catch (InvalidOperationException) { } }); } catch { }
+			try { BeginInvoke((Action)delegate { searching = false; Invalidate(); }); } catch (InvalidOperationException) { }
+		});
+	}
+	void TakeGame(string dir) {
+		try { Core.SetGameFolder(root, dir); picking = false; Say("Game folder saved.", false); var then = after; after = null; if (then != null) BeginInvoke(then); }
+		catch (Exception e) { pickError = e.Message; Invalidate(); }
+	}
+	void BrowseGame() {
+		var dir = Finder.Ask(this, "Pick your NHL 27 folder"); if (dir == null) return;
+		string game = null; try { game = Finder.Near(dir); } catch { }
+		if (game == null) { pickError = "There is no eboot.bin in that folder, so it is not the game."; Invalidate(); } else TakeGame(game);
+	}
+	// The game's own icon, read from its folder on this PC. BULY does not carry it.
+	readonly Dictionary<string, Bitmap> icons = new Dictionary<string, Bitmap>();
+	Bitmap GameIcon(string dir) {
+		Bitmap made; if (icons.TryGetValue(dir, out made)) return made;
+		try {
+			var file = new FileInfo(Path.Combine(dir, "sce_sys", "icon0.png"));
+			if (file.Exists && file.Length < 8 << 20) using (var m = new MemoryStream(File.ReadAllBytes(file.FullName))) using (var whole = Image.FromStream(m)) {
+				int n = 160; made = new Bitmap(n, n); using (var g = Graphics.FromImage(made)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.DrawImage(whole, 0, 0, n, n); }
+			}
+		} catch { made = null; }
+		return icons[dir] = made;
+	}
+	void GamePicker(Graphics g) {
+		int n = Math.Max(1, Math.Min(4, games.Count)); float h = 236 + n * 74, top = (H - h) / 2;
+		Box(g, R(250, top, 680, h), 16, Card, Line);
+		T(g, "YOUR GAME", h2, Hot, R(286, top + 26, 300, 28)); T(g, games.Count == 1 ? "Is this your NHL 27?" : games.Count > 1 ? "Which one is your NHL 27?" : searching ? "Looking for your NHL 27" : "Where is your NHL 27?", logo, Ink, R(286, top + 54, 608, 50));
+		float y = top + 118; var now = Core.GameFolder(root);
+		for (int i = 0; i < Math.Min(4, games.Count); i++, y += 74) {
+			var dir = games[i]; var id = "game" + i; bool on = hover == id; var row = R(286, y, 608, 64);
+			Box(g, row, 10, Field, on ? Hot : Color.FromArgb(62, 56, 51)); var face = GameIcon(dir); var spot = R(294, y + 7, 50, 50);
+			if (face == null) Mark(g, 304, y + 15, 34, Hot);
+			else using (var path = Round(spot, P(9))) { var kept = g.Save(); g.SetClip(path, CombineMode.Intersect); g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(face, spot); g.Restore(kept); using (var pen = new Pen(Color.FromArgb(90, 255, 220, 190), s)) g.DrawPath(pen, path); }
+			T(g, Path.GetFileName(dir.TrimEnd('\\')) == "" ? dir : Path.GetFileName(dir.TrimEnd('\\')), bold, Ink, R(356, y + 10, 400, 24), One | TextFormatFlags.EndEllipsis); T(g, dir, small, Soft, R(356, y + 34, 400, 20), One | TextFormatFlags.PathEllipsis);
+			T(g, string.Equals(now, dir, StringComparison.OrdinalIgnoreCase) ? "In use" : "Use this", bold, on ? Hot : Soft, R(766, y, 108, 64), One | TextFormatFlags.Right); Add(id, row, delegate { TakeGame(dir); });
 		}
+		if (games.Count == 0) { T(g, searching ? "BULY is going through your drives. It takes a few seconds." : "BULY did not find it on your drives. Pick the folder with eboot.bin yourself.", body, Soft, R(286, y, 608, 50), TextFormatFlags.WordBreak); }
+		T(g, pickError != "" ? pickError : games.Count > 0 && searching ? "Still looking…" : "", small, pickError != "" ? Warn : Soft, R(286, top + h - 104, 608, 24), One | TextFormatFlags.EndEllipsis);
+		Button(g, "gbrowse", "Browse…", R(286, top + h - 68, 130, 42), BrowseGame, games.Count == 0 && !searching); Button(g, "gcancel", "Cancel", R(774, top + h - 68, 120, 42), delegate { picking = false; after = null; });
 	}
 	void Ended(int? code) {
 		var seconds = (DateTime.Now - began).TotalSeconds; game = null; started = null; bool wanted = ended; ended = stopping = force = false;
 		try { if (root != null) ReadRun(); } catch { }
 		try { if (root != null) Journal.Archive(root); } catch { }
 		bool crashed = !wanted && (seconds < 60 || code != null && code != 0);
-		if (disk["report"] == "always" || disk["report"] == "crash" && crashed) BeginInvoke((Action)delegate { if (hook) SendReport(crashed ? "the game crashed" : "after a game"); });
+		if (File.Exists(AskedPath) && (disk["report"] == "always" || disk["report"] == "crash" && crashed)) BeginInvoke((Action)delegate { SendReport(crashed ? "crash" : "game"); });
 		if (wanted) Say("The game was stopped.", false);
 		else if (seconds < 60) Say("The game closed after " + seconds.ToString("0") + " s. Usually files are missing in the game folder. See play_log.txt.", true);
 		else if (code != null && code != 0) Say("The game crashed (code " + code + "). See play_log.txt.", true);
-		else Say("The game ended. Look at Last game.", false);
+		else Say(run != null && !run.Previous && run.FirstUse >= 50 ? "The game ended. " + Pane.N(run.FirstUse) + " new shaders were kept, the next start prepares them." : "The game ended. Look at Last game.", false);
 		if (!crashed || wanted) Tune();
 	}
 	// Tunes Recommended after a full game. Whoever uses it gets the new settings right away.
@@ -703,13 +838,10 @@ class MainForm : Form {
 		} catch (Exception e) { Journal.Add(root, "Tuning failed: " + e.Message); }
 	}
 	void Browse() {
-		using (var dialog = new FolderBrowserDialog { Description = "Pick the folder with Faceoff.exe" }) {
-			if (root != null) dialog.SelectedPath = root;
-			if (dialog.ShowDialog(this) != DialogResult.OK) return;
-			if (!Core.IsFaceoffFolder(dialog.SelectedPath)) { Say("That folder has no Faceoff.exe and builds folder.", true); return; }
-			root = dialog.SelectedPath; run = null; stamp = null;
-			Say("", false); Reload();
-		}
+		var dir = Finder.Ask(this, "Pick the folder with Faceoff.exe"); if (dir == null) return;
+		if (!Core.IsFaceoffFolder(dir)) { Say("That folder has no Faceoff.exe and builds folder.", true); return; }
+		root = dir; run = null; stamp = null;
+		Say("", false); Reload();
 	}
 	void PickUnlocker() {
 		if (!Free()) return;
@@ -755,7 +887,7 @@ class MainForm : Form {
 		if (past.Count == 0 || !Dirty) return;
 		var old = past[past.Count - 1]; past.RemoveAt(past.Count - 1); var back = UndoText(old); bool profile = old.Remove(""); sure = false;
 		foreach (var x in old) v[x.Key] = x.Value;
-		if (!profile) selected = old.Keys.First();
+		if (!profile) { selected = old.Keys.First(); if (!Whole && Core.Find(selected).Section != part) { part = Core.Find(selected).Section; scroll = 0; } }
 		message = back; bad = false; Invalidate();
 	}
 	string UndoText(Dictionary<string, string> old) {
@@ -825,19 +957,19 @@ class MainForm : Form {
 		}
 	}
 	void MakeScene() {
-		int w = P(W), h = P(H); scene = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb); var dice = new Random(27);
+		int w = ClientSize.Width, h = ClientSize.Height; float wide = w / s, tall = h / s, shift = wide - W; if (scene != null) scene.Dispose(); scene = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb); var dice = new Random(27);
 		using (var g = Graphics.FromImage(scene)) {
 			g.SmoothingMode = SmoothingMode.AntiAlias;
 			using (var b = new LinearGradientBrush(new Rectangle(0, -1, w, h + 2), Color.FromArgb(18, 14, 12), Color.FromArgb(9, 8, 8), 90f)) g.FillRectangle(b, 0, 0, w, h);
-			Glow(g, 1120, 30, 760, 460, Color.FromArgb(132, 214, 84, 12)); Glow(g, 1180, 720, 620, 380, Color.FromArgb(76, 190, 72, 10)); Glow(g, 40, 0, 420, 260, Color.FromArgb(46, 200, 80, 14));
-			Mark(g, 800, 330, 350, Color.FromArgb(9, 255, 190, 130));
-			using (var pen = new Pen(Color.FromArgb(34, 255, 140, 60), 3 * s)) { g.DrawEllipse(pen, 380 * s, 560 * s, 1080 * s, 330 * s); g.DrawEllipse(pen, 860 * s, 690 * s, 120 * s, 38 * s); }
+			Glow(g, wide - 60, 20, 760 + shift * .5f, 460, Color.FromArgb(132, 214, 84, 12)); Glow(g, wide, tall - 60, 620 + shift * .5f, 380, Color.FromArgb(76, 190, 72, 10)); Glow(g, 40, 0, 420, 260, Color.FromArgb(46, 200, 80, 14));
+			Mark(g, 800 + shift / 2, 350, 350, Color.FromArgb(9, 255, 190, 130));
+			using (var pen = new Pen(Color.FromArgb(34, 255, 140, 60), 3 * s)) { g.DrawEllipse(pen, (wide - 800) * s, (tall - 220) * s, 1080 * s, 330 * s); g.DrawEllipse(pen, (wide - 320) * s, (tall - 90) * s, 120 * s, 38 * s); }
 			for (int i = 0; i < 70; i++) { // skate marks
-				float x = dice.Next(W), y = 380 + dice.Next(400), l = 40 + dice.Next(170), bend = dice.Next(-14, 15);
+				float x = dice.Next((int)wide), y = tall * .48f + dice.Next((int)(tall * .52f)), l = 40 + dice.Next(170), bend = dice.Next(-14, 15);
 				using (var pen = new Pen(Color.FromArgb(5 + dice.Next(12), 255, 214, 180), s)) g.DrawBezier(pen, x * s, y * s, (x + l * .3f) * s, (y + bend) * s, (x + l * .7f) * s, (y + bend) * s, (x + l) * s, (y + bend * .3f) * s);
 			}
 			for (int i = 0; i < 46; i++) { // sparks
-				float x = 1180 - (float)Math.Pow(dice.NextDouble(), 1.6) * 760, y = (float)Math.Pow(dice.NextDouble(), .9) * 780, d = 1.2f + (float)dice.NextDouble() * 2.6f;
+				float x = wide - (float)Math.Pow(dice.NextDouble(), 1.6) * wide * .65f, y = (float)Math.Pow(dice.NextDouble(), .9) * tall, d = 1.2f + (float)dice.NextDouble() * 2.6f;
 				using (var b = new SolidBrush(Color.FromArgb(30 + dice.Next(110), 255, 150 + dice.Next(60), 80))) g.FillEllipse(b, x * s, y * s, d * s, d * s);
 			}
 		}
@@ -847,7 +979,14 @@ class MainForm : Form {
 		for (int i = 0; i + 3 < px.Length; i += 4) { int n = dice.Next(5) - 2; for (int c = 0; c < 3; c++) px[i + c] = (byte)Math.Max(0, Math.Min(255, px[i + c] + n)); }
 		Marshal.Copy(px, 0, data.Scan0, px.Length); scene.UnlockBits(data);
 	}
-	void Scene(Graphics g, Rectangle part) { if (scene == null) MakeScene(); g.DrawImage(scene, part, part, GraphicsUnit.Pixel); }
+	void Scene(Graphics g, Rectangle part, bool shifted = true) { // part of the window, not of the shifted content
+		bool fits = scene != null && scene.Width == ClientSize.Width && scene.Height == ClientSize.Height;
+		if (!fits && (scene == null || !sizing)) { MakeScene(); fits = true; }
+		var at = part; if (shifted) at.Offset(-ox, -oy);
+		if (fits) { g.DrawImage(scene, at, part, GraphicsUnit.Pixel); return; }
+		float kx = scene.Width / (float)ClientSize.Width, ky = scene.Height / (float)ClientSize.Height; // while the edge is being pulled
+		g.DrawImage(scene, at, new Rectangle((int)(part.X * kx), (int)(part.Y * ky), Math.Max(1, (int)(part.Width * kx)), Math.Max(1, (int)(part.Height * ky))), GraphicsUnit.Pixel);
+	}
 	Point[] Leaning(Rectangle r) { int k = P(12); return new[] { new Point(r.X + k, r.Y), new Point(r.Right, r.Y), new Point(r.Right - k, r.Bottom), new Point(r.X, r.Bottom) }; }
 	void Halo(Graphics g, Rectangle r, int strength) { // light around a slanted button
 		for (int i = 1; i <= 7; i++) { var q = r; q.Inflate(P(i * 2), P(i * 2)); using (var b = new SolidBrush(Color.FromArgb(strength, 255, 122, 26))) g.FillPolygon(b, Leaning(q)); }
@@ -865,7 +1004,7 @@ class MainForm : Form {
 	const TextFormatFlags One = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
 	const TextFormatFlags Mid = One | TextFormatFlags.HorizontalCenter;
 	void T(Graphics g, string text, Font font, Color color, Rectangle r, TextFormatFlags flags = One) {
-		TextRenderer.DrawText(g, text, font, r, color, flags | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping);
+		TextRenderer.DrawText(g, text, font, r, color, flags | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
 	}
 	int Width(string text, Font font) { return TextRenderer.MeasureText(text, font, new Size(9999, 999), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width; }
 	int Para(Graphics g, string text, Font font, Color color, float x, float y, float w) {
@@ -891,34 +1030,38 @@ class MainForm : Form {
 	}
 
 	bool Shown(Setting x) {
-		if (x.Id == "report" && !hook) return false; // without an address there is nothing to send to
 		var q = search.Text.Trim();
 		if (q != "" && (x.Label + " " + x.Group + " " + x.Section).IndexOf(q, StringComparison.CurrentCultureIgnoreCase) < 0) return false;
+		if (!Whole && x.Section != part) return false;
 		return !onlyChanged || (x.Kind == Kind.File ? unlocker : v[x.Id] != def[x.Id]);
 	}
 
-	protected override void OnPaintBackground(PaintEventArgs e) { Scene(e.Graphics, e.ClipRectangle); }
+	protected override void OnPaintBackground(PaintEventArgs e) { Scene(e.Graphics, e.ClipRectangle, false); }
 	protected override void OnPaint(PaintEventArgs e) {
 		var g = e.Graphics;
 		g.SmoothingMode = SmoothingMode.AntiAlias;
-		if (!InGame && !Covered && JoinBox.Contains(e.ClipRectangle)) { Join(g); return; } // only the button moves
+		if (ox != 0 || oy != 0) g.TranslateTransform(ox, oy);
+		if (!InGame && !Covered && Real(JoinBox).Contains(e.ClipRectangle)) { Scene(g, Real(JoinBox)); Join(g); return; } // only the button moves
 		zones.Clear();
 		// The content is drawn first and clipped, the header and footer go over it.
-		if (page == "set") { Settings(g); Side(g); } else if (page == "saves") SavesPage(g); else if (page == "sys") SystemPage(g); else RunPage(g);
+		if (OnControls) KeysPage(g); else if (page == "set") { Settings(g); Side(g); } else if (page == "saves") SavesPage(g); else if (page == "sys") SystemPage(g); else RunPage(g);
 		Header(g); Footer(g);
 		if (menu) Menu(g);
 		if (Covered) Cover(g);
+		TopStrip(g);
 	}
 
 	// The way to the Discord server: its icon, alive under the mouse, with a short gleam now and then.
 	readonly Timer beat = new Timer { Interval = 33 }; float warm; int gleam = -1, calm; const int Sweep = 26;
 	Rectangle JoinBox { get { return R(952, 20, 192, 54); } }
+	Rectangle Real(Rectangle r) { r.Offset(ox, oy); return r; }
 	void Beat() {
 		bool on = hover == "chat"; float want = on ? 1 : 0; bool move = Math.Abs(warm - want) > 0.01f;
 		warm = move ? warm + (want - warm) * 0.28f : want;
 		if (gleam >= 0) { move = true; if (++gleam > Sweep) gleam = -1; }
 		else if (++calm > 240) { calm = 0; if (!on && ActiveForm == this && game == null && !outside && !Covered) gleam = 0; }
-		if (move || on) Invalidate(JoinBox);
+		if (move || on) Invalidate(Real(JoinBox));
+		if (Turning || turn != 0) { spun++; turn = Turning ? (turn + 15) % 360 : 0; if (page == "sys" && tab == "Health") Invalidate(Real(UpdateBox)); }
 	}
 	static Color Blend(Color a, Color b, float t) { return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t)); }
 	void Join(Graphics g) {
@@ -944,9 +1087,9 @@ class MainForm : Form {
 	void OpenServer() { try { Process.Start(Invite); } catch (Exception e) { Say("Could not open the browser: " + e.Message, true); } }
 
 	void Header(Graphics g) {
-		Scene(g, new Rectangle(0, 0, P(W), P(Top)));
-		using (var b = new SolidBrush(Color.FromArgb(26, 255, 220, 190))) g.FillRectangle(b, 0, P(Top - 1), P(W), Math.Max(1, P(1)));
-		Fade(g, 0, Top - 1, 760, Color.FromArgb(190, Hot));
+		int all = ClientSize.Width; Scene(g, new Rectangle(0, 0, all, oy + P(Top)));
+		using (var b = new SolidBrush(Color.FromArgb(26, 255, 220, 190))) g.FillRectangle(b, -ox, P(Top - 1), all, Math.Max(1, P(1)));
+		Fade(g, -ox / s, Top - 1, 760 + ox / s, Color.FromArgb(190, Hot));
 		// The mark: a puck between two blades
 		Box(g, R(36, 26, 42, 42), 10, Hot, Color.Empty);
 		using (var pen = new Pen(Back, 4.2f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
@@ -971,34 +1114,51 @@ class MainForm : Form {
 		if (page == "sys") {
 			x = 36;
 			foreach (var name in new[] { "Health", "Runtimes", "Logs" }) {
-				var n = name; float w = Width(n, body) / s; var r = R(x, 90, w, 36); T(g, n, body, tab == n || hover == "tab" + n ? Ink : Soft, r);
-				if (tab == n) using (var b = new SolidBrush(Hot)) g.FillRectangle(b, R(x, Top - 4, w, 4));
+				var n = name; float w; var r = TabTitle(g, n, x, tab == n, hover == "tab" + n, out w);
 				Add("tab" + n, r, delegate { tab = n; search.Text = ""; if (n == "Logs") LoadLog(true); Invalidate(); }); x += w + 32;
 			}
 			if (tab != "Logs") return;
 		}
-		else if (page != "set") { T(g, page == "saves" ? "Back up and restore your saves" : "How it really ran", body, Soft, R(36, 90, 600, 36)); return; }
+		else if (page != "set") { T(g, page == "saves" ? "Back up and restore your saves" : "How it really ran", body, Soft, R(36, 95, 600, 36)); return; }
 		if (page == "set") {
 		// Sections
 		x = 36;
-		string current = anchors.Where(a => a.Value <= scroll + 60).OrderByDescending(a => a.Value).Select(a => a.Key).FirstOrDefault() ?? Core.Sections[0];
-		foreach (var name in Core.Sections) {
-			var n = name; float w = Width(n, body) / s; var r = R(x, 90, w, 36);
-			T(g, n, body, n == current || hover == "sec" + n ? Ink : Soft, r);
-			if (n == current) using (var b = new SolidBrush(Hot)) g.FillRectangle(b, R(x, Top - 4, w, 4));
-			Add("sec" + n, r, delegate { page = "set"; onlyChanged = false; search.Text = ""; Invalidate(); Update(); int y; if (anchors.TryGetValue(n, out y)) ScrollTo(y); });
+		string current = Current;
+		foreach (var name in Core.Sections.Concat(new[] { ControlsTab })) {
+			var n = name; float w; var r = TabTitle(g, n, x, n == current, hover == "sec" + n, out w);
+			Add("sec" + n, r, delegate { Section(n); });
 			x += w + 32;
 		}
 		}
-		var box = R(SideX, 88, 286, 38);
-		using (var path = Round(box, P(8))) using (var b = new SolidBrush(Field)) using (var pen = new Pen(search.Focused ? Hot : Color.FromArgb(62, 56, 51), s)) { g.FillPath(b, path); g.DrawPath(pen, path); } // flat, the text box in it has one colour
-		using (var pen = new Pen(Soft, 1.6f * s)) { g.DrawEllipse(pen, R(819, 100, 11, 11)); g.DrawLine(pen, P(829), P(110), P(833), P(114)); }
-		if (search.Text != "") { var r = R(1056, 92, 30, 30); T(g, "×", h1, Soft, r, Mid); Add("clear", r, delegate { search.Text = ""; }); }
+		var box = R(SideX, 92, 340, 38);
+		using (var path = Round(box, P(8))) using (var b = new SolidBrush(Field)) using (var pen = new Pen(search.Focused ? Hot : Color.FromArgb(62, 56, 51), s)) { g.FillPath(b, path); g.DrawPath(pen, path); } Add("find", box, delegate { search.Focus(); }); // flat, the text box in it has one colour
+		using (var pen = new Pen(Soft, 1.6f * s)) { g.DrawEllipse(pen, R(819, 104, 11, 11)); g.DrawLine(pen, P(829), P(114), P(833), P(118)); }
+		if (search.Text != "") { var r = R(1108, 96, 30, 30); T(g, "×", h1, Soft, r, Mid); Add("clear", r, delegate { search.Text = ""; }); }
+	}
+
+	// The width as GDI really draws it: MeasureText adds a reserve, which the line under a tab would show.
+	[DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern bool GetTextExtentPoint32W(IntPtr dc, string text, int length, out Size size);
+	[DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr what);
+	[DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr what);
+	[DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+	[DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
+	readonly Dictionary<string, int> exact = new Dictionary<string, int>();
+	int Exact(string text, Font font) {
+		int w; if (exact.TryGetValue(text, out w)) return w;
+		IntPtr dc = GetDC(IntPtr.Zero), f = font.ToHfont(), old = SelectObject(dc, f); Size size; w = GetTextExtentPoint32W(dc, text, text.Length, out size) ? size.Width : Width(text, font);
+		SelectObject(dc, old); DeleteObject(f); ReleaseDC(IntPtr.Zero, dc); return exact[text] = w;
+	}
+	// A tab with the line exactly under its text
+	Rectangle TabTitle(Graphics g, string text, float x, bool on, bool over, out float w) {
+		w = Exact(text, bold) / s;
+		T(g, text, on ? bold : body, on || over ? Ink : Soft, R(x - 12, 95, w + 24, 36), Mid);
+		if (on) using (var path = Round(R(x, Top - 5, w, 5), P(2))) using (var b = new SolidBrush(Hot)) g.FillPath(b, path);
+		return R(x - 12, 90, w + 24, Top - 92);
 	}
 
 	void GameHeader(Graphics g) {
 		float x = 206;
-		string current = anchors.Where(a => a.Value <= scroll + 60).OrderByDescending(a => a.Value).Select(a => a.Key).FirstOrDefault() ?? Core.Sections[0];
+		string current = Current;
 		foreach (var name in Core.Sections) {
 			var n = name; float w = Width(n, nav) / s + 40; var r = R(x, 26, w, 42); bool sel = n == current;
 			if (sel) Slant(g, r, false);
@@ -1014,15 +1174,15 @@ class MainForm : Form {
 		T(g, live == null ? "" : "1% low " + live.Low1.ToString("0") + "  ·  " + Pane.N(live.Ready) + " shaders ready", small, Soft, R(36, 107, 500, 22));
 		if (live != null && live.Real > 0) T(g, (live.Real * (made ? host.hud.Times : 1)).ToString("0") + " FPS" + (made ? "  (" + live.Real.ToString("0") + " real)" : ""), logo, Ink, R(644, 84, 500, 46), One | TextFormatFlags.Right);
 	}
-	void Section(string n) { page = "set"; onlyChanged = false; search.Text = ""; Invalidate(); Update(); int y; if (anchors.TryGetValue(n, out y)) ScrollTo(y); }
+	void Section(string n) { part = n; page = "set"; onlyChanged = false; search.Text = ""; scroll = 0; grab = null; if (n != ControlsTab && Core.Find(selected).Section != n) selected = Core.All.First(x => x.Section == n).Id; Invalidate(); }
 
 	void Settings(Graphics g) {
 		var view = R(0, Top, SideX - 16, Foot - Top);
 		g.SetClip(view);
-		anchors.Clear(); rows.Clear();
+		rows.Clear();
 		float y0 = Top + 18, y = y0 - scroll;
 		string section = null, group = null;
-		if (!onlyChanged && search.Text.Trim() == "") {
+		if (!Whole && part == Core.Sections[0]) {
 			T(g, Pc.Gpu == "" ? "Profile" : "Profile for " + Pc.Gpu, h1, Ink, R(54, y, 600, 34)); y += 44;
 			var current = Core.PresetName(v); var names = Core.Presets.Concat(new[] { "Custom" }).ToArray();
 			for (int i = 0; i < names.Length; i++) {
@@ -1035,7 +1195,7 @@ class MainForm : Form {
 				}
 				T(g, n, tile, sel ? Back : own ? Dim : Ink, R(r.X / s, y + 9, r.Width / s, 22), Mid);
 				T(g, n == "Recommended" ? "Made for your PC" : n == "Smooth" ? "Even frames" : n == "Max FPS" ? "Speed first" : n == "Quality" ? "Looks first" : "Your own mix", small, sel ? Color.FromArgb(70, 32, 8) : own ? Dim : Soft, R(r.X / s, y + 31, r.Width / s, 18), Mid);
-				if (!own) Add("tile" + n, r, delegate { Keep(delegate { v = Core.Preset(n, v); }, true); Say(n == "Recommended" ? Core.Why(v) : "", false); }, true);
+				if (!own) Add("tile" + n, r, delegate { Keep(delegate { v = Profile(n, v); }, true); Say(n == "Recommended" ? Core.Why(v) : "", false); }, true);
 			}
 			y += 68; T(g, Core.Reason(), small, Core.Known == null ? Soft : Ink, R(54, y, 714, 22), One | TextFormatFlags.EndEllipsis); y += 34;
 		}
@@ -1043,8 +1203,8 @@ class MainForm : Form {
 			if (!Shown(x)) continue;
 			if (x.Section != section) {
 				if (section != null) y += 26;
-				section = x.Section; group = null; anchors[section] = (int)(y + scroll - y0);
-				Tick(g, 42, y + 8, 18); T(g, section, h1, Ink, R(60, y, 500, 34)); y += 42;
+				section = x.Section; group = null;
+				if (Whole || section != Core.Sections[0]) { Tick(g, 42, y + 8, 18); T(g, section, h1, Ink, R(60, y, 500, 34)); y += 42; } // under the profiles the tab says it
 			}
 			if (x.Group != group) {
 				group = x.Group; y += 4;
@@ -1106,6 +1266,86 @@ class MainForm : Form {
 		Add("left" + id, left, delegate { Step(id, -1); }, true); Add("right" + id, right, delegate { Step(id, 1); }, true);
 	}
 
+	// --- controls: which key or button does what. Saved right away, the game takes them at its start. ---
+	const string ControlsTab = "Controls"; string grab; List<KeyValuePair<string, string>> keyMap = new List<KeyValuePair<string, string>>(), padMap = new List<KeyValuePair<string, string>>();
+	bool OnControls { get { return page == "set" && !Whole && part == ControlsTab; } }
+	static readonly string[][] Moves = {
+		new[] { "Sticks", "LeftStickUp=Left stick up", "LeftStickDown=Left stick down", "LeftStickLeft=Left stick left", "LeftStickRight=Left stick right", "L3=Left stick press, L3", "RightStickUp=Right stick up", "RightStickDown=Right stick down", "RightStickLeft=Right stick left", "RightStickRight=Right stick right", "R3=Right stick press, R3" },
+		new[] { "Buttons", "Cross=Cross", "Circle=Circle", "Square=Square", "Triangle=Triangle", "L1=L1", "R1=R1", "L2=L2", "R2=R2" },
+		new[] { "Directions", "Up=D-pad up", "Down=D-pad down", "Left=D-pad left", "Right=D-pad right" },
+		new[] { "Menu", "Options=Options", "TouchPad=Touchpad press", "TouchPadRight=Touchpad press, right side", "TouchPadMode=Touchpad mode", "SpeakerVolume=Controller speaker volume", "VibrationIntensity=Vibration strength", "TriggerEffectIntensity=Trigger strength" } };
+	static readonly Dictionary<string, string> PadWords = new Dictionary<string, string> { { "South", "A / Cross" }, { "East", "B / Circle" }, { "West", "X / Square" }, { "North", "Y / Triangle" }, { "LeftShoulder", "LB / L1" }, { "RightShoulder", "RB / R1" }, { "LeftTrigger", "LT / L2" }, { "RightTrigger", "RT / R2" },
+		{ "DpadUp", "D-pad up" }, { "DpadDown", "D-pad down" }, { "DpadLeft", "D-pad left" }, { "DpadRight", "D-pad right" }, { "LeftStick", "Left stick press" }, { "RightStick", "Right stick press" }, { "Start", "Menu / Options" }, { "Back", "View / Create" }, { "Touchpad", "Touchpad" }, { "Guide", "Xbox / PS" }, { "Misc1", "Share / Mic" } };
+	void LoadMaps() { try { keyMap = Starter.Mapping(root, true); padMap = Starter.Mapping(root, false); } catch { } }
+	void SetMap(bool keys, string what, string value) { // null = everything back to the defaults
+		if (Running("Faceoff")) { Say("Faceoff is open. Close it and try again.", true); return; }
+		Dictionary<string, string> next = null; string lost = null;
+		if (what != null) {
+			next = (keys ? keyMap : padMap).ToDictionary(x => x.Key, x => x.Value);
+			if (value != "") foreach (var k in next.Keys.ToList()) if (k != what && next[k] == value) { next[k] = ""; lost = k; } // one key does one thing
+			next[what] = value;
+		}
+		try { Core.SetMap(root, keys ? "keys" : "pad", next); LoadMaps(); Say(what == null ? "The default " + (keys ? "keys" : "buttons") + " are back." : (lost != null ? Word(lost) + " has no " + (keys ? "key" : "button") + " now. " : "") + "Saved" + (Running("kyty_emulator") ? ", it applies after the game restarts." : "."), lost != null); } catch (Exception e) { Say(e.Message, true); }
+	}
+	static string Word(string id) { foreach (var group in Moves) foreach (var x in group.Skip(1)) if (x.StartsWith(id + "=")) return x.Substring(id.Length + 1); return id; }
+	void KeysPage(Graphics g) {
+		var view = R(0, Top, SideX - 16, Foot - Top); g.SetClip(view); rows.Clear();
+		float y0 = Top + 18, y = y0 - scroll;
+		T(g, "Action", small, Soft, R(54, y, 200, 24)); T(g, "Keyboard and mouse", small, Soft, R(354, y, 200, 24), Mid); T(g, "Controller", small, Soft, R(566, y, 200, 24), Mid); y += 32;
+		foreach (var group in Moves) {
+			T(g, group[0], h2, Soft, R(54, y, 300, 26)); float after = 54 + Width(group[0], h2) / s + 14; Fade(g, after, y + 13, 772 - after, Color.FromArgb(70, 190, 170, 150)); y += 32;
+			foreach (var x in group.Skip(1)) {
+				var id = x.Substring(0, x.IndexOf('=')); var name = x.Substring(x.IndexOf('=') + 1);
+				if (y > Top - 60 && y < Foot) {
+					using (var path = Round(R(36, y, 736, 46), P(9))) using (var b = new SolidBrush(Color.FromArgb(150, 25, 22, 20))) g.FillPath(b, path);
+					T(g, name, body, Ink, R(54, y, 292, 46), One | TextFormatFlags.EndEllipsis);
+					Cell(g, true, id, R(354, y + 5, 200, 36)); if (padMap.Any(a => a.Key == id)) Cell(g, false, id, R(566, y + 5, 200, 36));
+				}
+				y += 50;
+			}
+			y += 10;
+		}
+		content = (int)(y + scroll - y0) + 20; int visible = Foot - Top;
+		g.ResetClip(); if (content > visible) { float size = Math.Max(50, visible * visible / (float)content), at = Top + (visible - size) * scroll / (content - visible); Box(g, R(SideX - 14, at + 4, 5, size - 8), 3, dragging ? Soft : Dim, Color.Empty); }
+		// what to do
+		Box(g, R(SideX, Top + 18, 340, 196), 10, Card, Line); T(g, "How it works", h1, Ink, R(SideX + 18, Top + 30, 304, 34));
+		Para(g, "Click a field, then press the key or the mouse button you want. Esc cancels, right click empties the field.", body, Soft, SideX + 18, Top + 70, 304);
+		Para(g, "The names are those of the PS5 controller. What they do on the ice is set in the game.", small, Soft, SideX + 18, Top + 158, 304);
+		Button(g, "defkeys", "Default keys", R(SideX, Top + 230, 164, 42), delegate { SetMap(true, null, null); }); Button(g, "defpad", "Default buttons", R(SideX + 176, Top + 230, 164, 42), delegate { SetMap(false, null, null); });
+	}
+	void Cell(Graphics g, bool keys, string id, Rectangle r) {
+		var zone = (keys ? "key:" : "pad:") + id; bool wait = grab == zone, on = hover == zone; var now = (keys ? keyMap : padMap).Where(x => x.Key == id).Select(x => x.Value).FirstOrDefault() ?? "";
+		Box(g, r, 8, Field, wait || on ? Hot : Color.FromArgb(62, 56, 51)); string word;
+		T(g, wait ? "Press a key…" : now == "" ? "–" : keys ? now.Replace("Mouse:", "Mouse ").Replace("Return", "Enter") : PadWords.TryGetValue(now, out word) ? word : now, bold, wait ? Hot : now == "" ? Dim : Ink, r, Mid | TextFormatFlags.EndEllipsis);
+		Add(zone, r, delegate { grab = zone; }, true);
+	}
+	// The emulator gets a button from a list, so it works with every controller, connected or not.
+	void PadPicker(Graphics g) {
+		var id = grab.Substring(4); int n = Starter.PadButtons.Length, lines = (n + 2) / 3; float h = 190 + lines * 48, top = (H - h) / 2;
+		Box(g, R(270, top, 640, h), 16, Card, Line); T(g, "CONTROLLER", h2, Hot, R(306, top + 26, 300, 28)); T(g, Word(id), logo, Ink, R(306, top + 54, 560, 50), One | TextFormatFlags.EndEllipsis);
+		var now = padMap.Where(x => x.Key == id).Select(x => x.Value).FirstOrDefault();
+		for (int i = 0; i < n; i++) { var b = Starter.PadButtons[i]; string word; Button(g, "pick" + b, PadWords.TryGetValue(b, out word) ? word : b, R(306 + i % 3 * 192, top + 116 + i / 3 * 48, 184, 40), delegate { grab = null; SetMap(false, id, b); }, b == now); }
+		Button(g, "padnone", "Nothing", R(306, top + h - 62, 120, 40), delegate { grab = null; SetMap(false, id, ""); }); Button(g, "padback", "Cancel", R(754, top + h - 62, 120, 40), delegate { grab = null; });
+	}
+	[DllImport("user32.dll")] static extern short GetKeyState(int key);
+	[DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint how);
+	static string KeyName(Keys k, bool extended) { // null = this key can't be used
+		if (k == Keys.ShiftKey) return GetKeyState(0xA0) < 0 ? "Left Shift" : null; if (k == Keys.ControlKey) return GetKeyState(0xA2) < 0 ? "Left Ctrl" : null; if (k == Keys.Menu) return GetKeyState(0xA4) < 0 ? "Left Alt" : null;
+		if (k == Keys.Return) return extended ? "Keypad Enter" : "Return"; if (k >= Keys.NumPad0 && k <= Keys.NumPad9) return "Keypad " + (k - Keys.NumPad0); if (k == Keys.F9 || k == Keys.F10 || k == Keys.F11) return null; // BULY and the emulator use them
+		var names = new Dictionary<Keys, string> { { Keys.Back, "Backspace" }, { Keys.Capital, "CapsLock" }, { Keys.Prior, "PageUp" }, { Keys.Next, "PageDown" }, { Keys.Divide, "Keypad /" }, { Keys.Multiply, "Keypad *" }, { Keys.Subtract, "Keypad -" }, { Keys.Add, "Keypad +" }, { Keys.Decimal, "Keypad ." } };
+		string name; if (names.TryGetValue(k, out name)) return name; if (Starter.GoodKey(k.ToString()) && k.ToString().Length > 1) return k.ToString();
+		uint c = MapVirtualKeyW((uint)k, 2); if (c == 0 || (c & 0x80000000) != 0) return null; name = char.ToUpperInvariant((char)c).ToString(); if (!Starter.GoodKey(name)) return null; return c > 127 ? ((char)c).ToString() : name;
+	}
+	bool GrabKey(Keys key, bool extended) {
+		if (grab == null) return false; var k = key & Keys.KeyCode; if (k == Keys.Escape) { grab = null; Invalidate(); return true; } if (!grab.StartsWith("key:")) return true;
+		var name = KeyName(k, extended); if (name == null) { Say("That key can't be used. Try another one.", true); return true; }
+		var id = grab.Substring(4); grab = null; SetMap(true, id, name); Invalidate(); return true;
+	}
+	void GrabMouse(MouseEventArgs e) { // a click while a field waits
+		var id = grab.Substring(4); var z = At(e.Location); if (e.Button == MouseButtons.Left && (z == null || z.Id != grab)) { grab = null; if (z != null && z.Id != "find") z.Click(); Invalidate(); return; }
+		var name = e.Button == MouseButtons.Left ? "Mouse:Left" : e.Button == MouseButtons.Right ? "Mouse:Right" : e.Button == MouseButtons.Middle ? "Mouse:Middle" : e.Button == MouseButtons.XButton1 ? "Mouse:X1" : "Mouse:X2"; grab = null; SetMap(true, id, name); Invalidate();
+	}
+
 	void Side(Graphics g) {
 		// What is really drawn
 		Box(g, R(SideX, Top + 18, 340, 84), 10, Card, Line);
@@ -1123,7 +1363,7 @@ class MainForm : Form {
 		int fpsTall = x.Fps == "" ? 0 : tall(x.Fps, bold) + 26, delayTall = x.Delay == "" ? 0 : tall(x.Delay, bold) + 26;
 		float height = 58 + tall(x.Help, body) + 12 + (warn == null ? 0 : tall(warn, small) + 12) + fpsTall + delayTall + (canReset ? 52 : 6) + (InGame ? tall("Now", bold) + 26 : 0);
 		Box(g, R(SideX, y, 340, height), 10, Card, Line);
-		T(g, x.Label, h1, Ink, R(SideX + 18, y + 12, inner, 34), One | TextFormatFlags.EndEllipsis);
+		T(g, x.Label, Width(x.Label, h1) > P(inner) ? h2 : h1, Ink, R(SideX + 18, y + 12, inner, 34), One | TextFormatFlags.EndEllipsis);
 		float at = y + 52;
 		at += Para(g, x.Help, body, Soft, SideX + 18, at, inner) + 12;
 		if (warn != null) at += Para(g, warn, small, Warn, SideX + 18, at, inner) + 12;
@@ -1135,7 +1375,7 @@ class MainForm : Form {
 			var id = x.Id;
 			Button(g, "reset", "Reset", R(SideX + 18, at + 4, 100, 36), delegate { Set(id, id == "quality" ? Core.QualityValues(v["upscaler"])[v["upscaler"] == "off" || v["upscaler"] == "fsr" ? 0 : Array.IndexOf(Core.QualityValues(v["upscaler"]), "quality")] : def[id]); });
 		}
-		Button(g, "changed", onlyChanged ? "Show all" : "Show changed (" + Changed + ")", R(SideX, y + height + 14, 190, 42), delegate { onlyChanged = !onlyChanged; scroll = 0; Invalidate(); }, true);
+		Button(g, "changed", onlyChanged ? "Show all" : "Show changed (" + Changed + ")", R(SideX, y + height + 14, 190, 42), delegate { onlyChanged = !onlyChanged; if (!onlyChanged) part = Core.Find(selected).Section; scroll = 0; Invalidate(); }, true);
 	}
 
 	void SavesPage(Graphics g) {
@@ -1173,14 +1413,15 @@ class MainForm : Form {
 	}
 	void SystemPage(Graphics g) { if (tab == "Runtimes") RuntimesPage(g); else if (tab == "Logs") LogsPage(g); else HealthPage(g); }
 
+	string packOf = "?", packIs, gameOf, gameGone; DateTime gameAt;
 	void HealthPage(Graphics g) {
 		var tips = Advice2(); var wrong = tips.Where(t => !t.Ok).ToList();
 		var game2 = root == null ? "" : Core.GameFolder(root); bool hasGame = game2 != "" && File.Exists(Path.Combine(game2, "eboot.bin"));
 		int need = parts.Count(p => !p.Optional), fine = parts.Count(p => !p.Optional && p.Level == 1); bool checkedAll = parts.All(p => p.Level != 0);
 		bool ready = root != null && build != null && hasGame && !parts.Any(p => !p.Optional && p.Level == 2 && p.State != "Changed");
 		T(g, ready ? wrong.Count == 0 ? "Ready to play" : "Ready to play, with " + wrong.Count + (wrong.Count == 1 ? " tip" : " tips") : "Something is missing", h1, Ink, R(54, Top + 12, 700, 34));
-		Button(g, "update", looking ? "Looking…" : "Updates", R(890, Top + 12, 116, 38), delegate { AskRepo(); });
-		T(g, "BULY " + Updater.Version, small, Soft, R(700, Top + 12, 178, 38), One | TextFormatFlags.Right);
+		UpdateButton(g, UpdateBox);
+		T(g, "BULY " + Updater.Version, small, Soft, R(690, Top + 12, 176, 38), One | TextFormatFlags.Right);
 		Button(g, "recheck", "Recheck all", R(1016, Top + 12, 128, 38), delegate { Pc.Vram = 0; Pc.Read(); stamp = null; Reload(); Say("Checked again.", false); });
 		var facts = new[] { new[] { "Graphics", Pc.Gpu }, new[] { "VRAM", Pc.Vram == 0 ? "" : Pc.Vram.ToString("0") + " GB" }, new[] { "Driver", Pc.Driver }, new[] { "RAM", Pc.Ram == 0 ? "" : Pc.Ram.ToString("0") + " GB" }, new[] { "CPU", Pc.Cpu }, new[] { "OS", Pc.Os } };
 		Box(g, R(46, Top + 54, 1098, 54), 10, Card, Color.Empty); float[] at = { 62, 234, 334, 450, 540, 920 };
@@ -1192,19 +1433,20 @@ class MainForm : Form {
 		var shade = preparing ? "Preparing, " + (hud.Now == null || hud.Now.Total == 0 ? "please wait" : Pane.N(hud.Now.Ready) + " of " + Pane.N(hud.Now.Total)) : shaders == null ? "The list is made during your first match. Don't skip the cutscenes." :
 			Pane.N(shaders.Stored) + " stored, " + Pane.N(shaders.Built) + " built at the last start" + (shaders.Late > 0 ? ", " + shaders.Late + " not finished" : "") + "  ·  " + (cache / 1048576.0).ToString("0") + " MB";
 		Check(g, ref y, preparing || shaders == null ? (bool?)null : shaders.Late == 0, "Shaders", shade, preparing ? "Working…" : "Prepare shaders", Prepare);
-		Check(g, ref y, hasGame, "Game folder", hasGame ? game2 : game2 == "" ? "Pick your NHL 27 folder, the one with eboot.bin" : "eboot.bin is missing in: " + game2, "Change", delegate { PickGame(); });
-		Check(g, ref y, root != null && build != null, "Faceoff", root == null ? "Not found" : root + (build == null ? " – no build" : "  ·  build " + build), Engine.CanTidy(root) ? "Tidy up" : "Change", Engine.CanTidy(root) ? (Action)TidyUp : Browse);
+		if (gameOf != game2 || (DateTime.Now - gameAt).TotalSeconds > 20) { gameOf = game2; gameAt = DateTime.Now; gameGone = hasGame ? Finder.Missing(game2) : null; }
+		Check(g, ref y, hasGame && gameGone == null, "Game folder", hasGame ? gameGone != null ? "Missing: " + gameGone : game2 : game2 == "" ? "Pick your NHL 27 folder, the one with eboot.bin" : "eboot.bin is missing in: " + game2, "Change", delegate { PickGame(); });
+		if (packOf != root) { packOf = root; packIs = root == null ? null : Engine.Installed(root); }
+		Check(g, ref y, newer != null ? (bool?)null : root != null && build != null, "Emulator" + (packIs == null ? "" : "  " + packIs), newer != null ? "Version " + newer.Version + " is out, " + (newer.Size >> 20) + " MB" : root == null ? "Not found" : root + (build == null ? " – no build" : "  ·  build " + build), newer != null ? "Update emulator" : Engine.CanTidy(root) ? "Tidy up" : "Change", newer != null ? (Action)NewPack : Engine.CanTidy(root) ? (Action)TidyUp : Browse);
 		Check(g, ref y, verifying || !checkedAll ? (bool?)null : fine == need, "Runtimes", verifying ? "Checking…" : fine + " of " + need + " verified", "Show", delegate { tab = "Runtimes"; });
 		y += 14; T(g, "PC recommendations", h2, Ink, R(54, y, 400, 26)); y += 32;
 		int shown = Math.Min(3, wrong.Count);
-		for (int i = 0; i < shown; i++) { T(g, wrong[i].Name, bold, Warn, R(54, y, 210, 24), One | TextFormatFlags.EndEllipsis); T(g, wrong[i].Text, small, Ink, R(268, y, 502, 24), One | TextFormatFlags.EndEllipsis); y += 26; }
+		for (int i = 0; i < shown; i++) { T(g, wrong[i].Name, bold, Warn, R(54, y, 210, 24), One | TextFormatFlags.EndEllipsis); T(g, wrong[i].Text, small, Ink, R(268, y, 502, 24), One | TextFormatFlags.EndEllipsis); if (wrong[i].Name == MemoryTip) Button(g, "fixmem", "Fix it", R(692, y - 2, 82, 28), FixMemory); y += 28; }
 		T(g, (wrong.Count > shown ? "+" + (wrong.Count - shown) + " more in the report  ·  " : "") + tips.Count(t => t.Ok) + " checks passed", small, Color.FromArgb(94, 208, 122), R(54, y, 600, 24));
 		Box(g, R(SideX, Top + 120, 340, 250), 10, Card, Line);
 		T(g, "Need help?", h1, Ink, R(SideX + 18, Top + 136, 304, 34));
-		Para(g, "A report holds the logs, your settings and the PC check. Your user name and folders are removed.", body, Soft, SideX + 18, Top + 174, 304);
+		Para(g, "A report sends BULY the logs, your settings and the PC check. Names and folders are removed first.", body, Soft, SideX + 18, Top + 174, 304);
 		ReportButton(g, R(SideX + 18, Top + 262, 304, 40));
-		Button(g, "olog", "Open logs folder", R(SideX + 18, Top + 314, 146, 40), delegate { if (root != null) OpenFolder(Path.Combine(root, Journal.Folder)); });
-		Button(g, "oface", "Open Faceoff", R(SideX + 176, Top + 314, 146, 40), delegate { if (Dirty) Say("Save your changes first.", true); else OpenFaceoff(); });
+		Button(g, "olog", "Open logs folder", R(SideX + 18, Top + 314, 304, 40), delegate { if (root != null) OpenFolder(Path.Combine(root, Journal.Folder)); });
 	}
 
 	void RuntimesPage(Graphics g) {
@@ -1217,10 +1459,11 @@ class MainForm : Form {
 			T(g, p.Name + (p.Version == "" ? "" : "  " + p.Version), bold, Ink, R(54, y + 3, 420, 22), One | TextFormatFlags.EndEllipsis); T(g, p.Text, small, Soft, R(54, y + 23, 420, 20), One | TextFormatFlags.EndEllipsis);
 			T(g, p.Detail, small, p.Level == 2 ? Warn : Soft, R(490, y, 500, 46), One | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
 			if (p.Name == Parts.Unlocker && p.Level == 3) Button(g, "pickmfg", "Choose file", R(1026, y + 5, 118, 36), PickUnlocker);
+			else if (p.Name == Parts.Dlss5 && p.Level == 3) Button(g, "pickd5", "Choose file", R(1026, y + 5, 118, 36), PickDlss5);
 			else T(g, p.State == "" ? "…" : p.State, bold, p.Level == 1 ? green : p.Level == 2 ? Warn : Soft, R(1004, y, 140, 46), One | TextFormatFlags.Right);
 			y += 46; if (p != parts[parts.Length - 1]) using (var pen = new Pen(Color.FromArgb(130, Line), s)) g.DrawLine(pen, P(54), P(y), P(1144), P(y));
 		}
-		T(g, parts.Any(p => p.Level == 2) ? "To repair the files, open Faceoff and download the build again." : "", small, Warn, R(700, Top + 12, 300, 38), TextFormatFlags.WordBreak);
+		if (parts.Any(p => p.Level == 2 && !p.Optional)) Button(g, "repair", "Repair files", R(876, Top + 12, 130, 38), delegate { RenewPack(true); }, true);
 	}
 
 	// --- logs ---
@@ -1232,7 +1475,7 @@ class MainForm : Form {
 		Filter();
 	}
 	bool In(Entry e, string c) { return c == "All" || c == "Game" && e.Source == "game" || c == "Shaders" && e.Shader || c == "Launcher" && e.Source == "launcher" || c == "Problems" && e.Problem; }
-	const int LogRow = 21, LogTop = Top + 58, LogEnd = 574;
+	const int LogRow = 21, LogTop = Top + 58; int LogEnd { get { return Foot - 122; } }
 	int LogFit { get { return (LogEnd - LogTop) / LogRow; } }
 	void Filter() {
 		var q = page == "sys" ? search.Text.Trim() : ""; lines = log.Where(e => In(e, chip) && (q == "" || e.Text.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
@@ -1253,12 +1496,12 @@ class MainForm : Form {
 			Add("line" + i, row, delegate { picked = k; follow = false; Invalidate(); });
 		}
 		if (lines.Count > LogFit) { float all = LogEnd - LogTop, size = Math.Max(30, all * LogFit / lines.Count); Box(g, R(1132, LogTop + (all - size) * logScroll / (lines.Count - LogFit), 5, size), 3, Dim, Color.Empty); }
-		if (picked >= 0 && picked < lines.Count) T(g, lines[picked].Text, mono, Ink, R(54, 584, 1090, 52), TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
-		else T(g, "Click a line to read all of it. The logs of the last 15 games are kept in the BULY_logs folder.", small, Soft, R(54, 584, 1090, 24));
-		var sw = R(54, 650, 52, 26); Box(g, sw, 13, follow ? Hot : Line, Color.Empty); using (var b = new SolidBrush(follow ? Back : Ink)) g.FillEllipse(b, R(follow ? 83 : 57, 653, 20, 20)); Add("follow", sw, delegate { follow = !follow; Filter(); }); T(g, "Auto-scroll", body, Ink, R(116, 644, 120, 38));
-		Button(g, "copy", "Copy", R(766, 644, 90, 38), delegate { try { if (lines.Count > 0) { Clipboard.SetText(Report.Clean(string.Join(Environment.NewLine, (picked >= 0 ? lines.Skip(picked).Take(1) : lines.Skip(Math.Max(0, lines.Count - 3000))).Select(e => (e.Time + " " + e.Source).Trim() + " " + e.Text)), root, Core.GameFolder(root))); Say("Copied. Names and folders are removed.", false); } } catch (Exception e) { Say(e.Message, true); } });
-		Button(g, "olog", "Open folder", R(868, 644, 124, 38), delegate { if (root != null) OpenFolder(Path.Combine(root, Journal.Folder)); });
-		ReportButton(g, R(1004, 644, 140, 38));
+		if (picked >= 0 && picked < lines.Count) T(g, lines[picked].Text, mono, Ink, R(54, LogEnd + 10, 1090, 52), TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+		else T(g, "Click a line to read all of it. The logs of the last 15 games are kept in the BULY_logs folder.", small, Soft, R(54, LogEnd + 10, 1090, 24));
+		var sw = R(54, LogEnd + 76, 52, 26); Box(g, sw, 13, follow ? Hot : Line, Color.Empty); using (var b = new SolidBrush(follow ? Back : Ink)) g.FillEllipse(b, R(follow ? 83 : 57, LogEnd + 79, 20, 20)); Add("follow", sw, delegate { follow = !follow; Filter(); }); T(g, "Auto-scroll", body, Ink, R(116, LogEnd + 70, 120, 38));
+		Button(g, "copy", "Copy", R(766, LogEnd + 70, 90, 38), delegate { try { if (lines.Count > 0) { Clipboard.SetText(Report.Clean(string.Join(Environment.NewLine, (picked >= 0 ? lines.Skip(picked).Take(1) : lines.Skip(Math.Max(0, lines.Count - 3000))).Select(e => (e.Time + " " + e.Source).Trim() + " " + e.Text)), root, Core.GameFolder(root))); Say("Copied. Names and folders are removed.", false); } } catch (Exception e) { Say(e.Message, true); } });
+		Button(g, "olog", "Open folder", R(868, LogEnd + 70, 124, 38), delegate { if (root != null) OpenFolder(Path.Combine(root, Journal.Folder)); });
+		ReportButton(g, R(1004, LogEnd + 70, 140, 38));
 	}
 
 	void RunPage(Graphics g) {
@@ -1283,9 +1526,9 @@ class MainForm : Form {
 	}
 
 	void Footer(Graphics g) {
-		Scene(g, new Rectangle(0, P(Foot), P(W), P(H) - P(Foot)));
-		using (var b = new SolidBrush(Color.FromArgb(120, 16, 13, 12))) g.FillRectangle(b, 0, P(Foot), P(W), P(H - Foot) + 2);
-		using (var b = new SolidBrush(Color.FromArgb(34, 255, 220, 190))) g.FillRectangle(b, 0, P(Foot), P(W), Math.Max(1, P(1)));
+		int all = ClientSize.Width, rest = ClientSize.Height - oy - P(Foot); Scene(g, new Rectangle(0, oy + P(Foot), all, rest));
+		using (var b = new SolidBrush(Color.FromArgb(120, 16, 13, 12))) g.FillRectangle(b, -ox, P(Foot), all, rest + 2);
+		using (var b = new SolidBrush(Color.FromArgb(34, 255, 220, 190))) g.FillRectangle(b, -ox, P(Foot), all, Math.Max(1, P(1)));
 		var pick = R(36, Foot + 15, 250, 54);
 		Box(g, pick, 8, Field, hover == "preset" ? Hot : Color.FromArgb(62, 56, 51));
 		T(g, "Profile", small, Soft, R(52, Foot + 20, 200, 20));
@@ -1318,7 +1561,7 @@ class MainForm : Form {
 		var names = Core.Presets.ToList(); names.Add("Faceoff defaults");
 		if (root != null && Core.HasOriginal(root)) names.Add("Before my first change");
 		zones.Clear();
-		Add("away", new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), delegate { menu = false; Invalidate(); });
+		Add("away", new Rectangle(-ox, -oy, ClientSize.Width, ClientSize.Height), delegate { menu = false; Invalidate(); });
 		float h = names.Count * 44 + 12, top = Foot + 8 - h;
 		Box(g, R(36, top, 300, h), 10, Field, Dim);
 		for (int i = 0; i < names.Count; i++) {
@@ -1327,25 +1570,30 @@ class MainForm : Form {
 			T(g, n, body, Core.PresetName(v) == n ? Hot : Ink, R(58, top + 6 + i * 44, 260, 44));
 			Add("m" + n, r, delegate {
 				menu = false;
-				try { Keep(delegate { v = n == "Faceoff defaults" ? Core.Defaults() : n == "Before my first change" ? Core.Original(root) : Core.Preset(n, v); }, true); Say(n == "Recommended" ? Core.Why(v) : "", false); }
+				try { Keep(delegate { v = n == "Faceoff defaults" ? Core.Defaults() : n == "Before my first change" ? Core.Original(root) : Profile(n, v); }, true); Say(n == "Recommended" ? Core.Why(v) : "", false); }
 				catch (Exception e) { Say(e.Message, true); }
 			});
 		}
 	}
 
 	// --- controls ---
+	// Every section is a page of its own. A search and Show changed go through all of them, then no tab is marked.
+	string part = Core.Sections[0];
+	bool Whole { get { return onlyChanged || search.Text.Trim() != ""; } }
+	string Current { get { return page == "set" && !Whole ? part : ""; } }
 	void ScrollTo(int y) { scroll = Math.Max(0, Math.Min(y, Math.Max(0, content - (Foot - Top)))); Invalidate(); }
 	Zone At(Point p) {
+		p.Offset(-ox, -oy);
 		bool inBody = p.Y >= P(Top) && p.Y < P(Foot);
 		return zones.LastOrDefault(z => z.Box.Contains(p) && (!z.Body || inBody));
 	}
 	void Drag(int y) {
 		int visible = Foot - Top; float size = Math.Max(50, visible * visible / (float)content);
-		ScrollTo((int)((y / s - Top - size / 2) / (visible - size) * (content - visible)));
+		ScrollTo((int)(((y - oy) / s - Top - size / 2) / (visible - size) * (content - visible)));
 	}
 	protected override void OnMouseDown(MouseEventArgs e) {
 		ActiveControl = null;
-		if (!menu && page == "set" && content > Foot - Top && e.X >= P(SideX - 20) && e.X < P(SideX - 4) && e.Y > P(Top) && e.Y < P(Foot)) { dragging = true; Drag(e.Y); }
+		if (!menu && !Covered && page == "set" && content > Foot - Top && e.X - ox >= P(SideX - 20) && e.X - ox < P(SideX - 4) && e.Y - oy > P(Top) && e.Y - oy < P(Foot)) { dragging = true; Drag(e.Y); }
 	}
 	protected override void OnMouseUp(MouseEventArgs e) { if (dragging) { dragging = false; Invalidate(); } }
 	protected override void OnMouseMove(MouseEventArgs e) {
@@ -1356,22 +1604,32 @@ class MainForm : Form {
 	}
 	protected override void OnMouseLeave(EventArgs e) { hover = null; Invalidate(); }
 	protected override void OnMouseClick(MouseEventArgs e) {
-		if (e.Button != MouseButtons.Left || dragging) return;
+		if (dragging) return;
+		if (grab != null && grab.StartsWith("key:")) { GrabMouse(e); return; }
+		if (e.Button == MouseButtons.Right && OnControls && !Covered) { var a = At(e.Location); if (a != null && (a.Id.StartsWith("key:") || a.Id.StartsWith("pad:"))) { SetMap(a.Id[0] == 'k', a.Id.Substring(4), ""); Invalidate(); } return; }
+		if (e.Button != MouseButtons.Left) return;
 		var z = At(e.Location);
 		if (z != null) { z.Click(); Invalidate(); }
 	}
 	protected override void OnMouseDoubleClick(MouseEventArgs e) { OnMouseClick(e); } // fast clicking on the arrows
 	protected override void OnMouseWheel(MouseEventArgs e) {
+		if (Covered) return;
 		if (page == "sys" && tab == "Logs" && !menu) { follow = false; logScroll = Math.Max(0, Math.Min(Math.Max(0, lines.Count - LogFit), logScroll - e.Delta / 120 * 4)); if (logScroll == lines.Count - LogFit) follow = true; Invalidate(); return; } if (page == "set" && !menu) ScrollTo(scroll - e.Delta / 120 * 84); }
 	protected override bool ProcessCmdKey(ref Message msg, Keys key) {
+		if (GrabKey(key, ((long)msg.LParam >> 24 & 1) != 0)) return true;
+		if (OnControls && (key == Keys.Left || key == Keys.Right || key == Keys.Up || key == Keys.Down)) { if (key == Keys.Up || key == Keys.Down) ScrollTo(scroll + (key == Keys.Up ? -50 : 50)); return true; }
+		if (consent && !fresh) return key != (Keys.Alt | Keys.F4); // a choice needs a click
+		if (picking && !fresh) { if (key == Keys.Escape) { picking = false; after = null; Invalidate(); } return key != (Keys.Alt | Keys.F4); }
+		if (first && !fresh) { if (key == Keys.Enter) GoFirst(); else if (key == Keys.Escape) first = false; if (key != (Keys.Alt | Keys.F4)) { Invalidate(); return true; } }
 		if (Covered) { if (fresh && (key == Keys.Enter || key == Keys.Escape || key == Keys.Space)) { fresh = false; Invalidate(); } return key != (Keys.Alt | Keys.F4); }
 		if (InGame && key == Keys.Escape) { Back2(); return true; }
 		if (InGame && key == Keys.F10) { host.hud.CloseMenu(); return true; }
 		if (InGame && key == Keys.F9) { host.hud.Cycle(); return true; }
 		if (InGame && key == Keys.Tab) {
-			string current = anchors.Where(a => a.Value <= scroll + 60).OrderByDescending(a => a.Value).Select(a => a.Key).FirstOrDefault() ?? Core.Sections[0];
-			Section(Core.Sections[(Array.IndexOf(Core.Sections, current) + 1) % Core.Sections.Length]); return true;
+			Section(Core.Sections[(Array.IndexOf(Core.Sections, part) + 1) % Core.Sections.Length]); return true;
 		}
+		if (key == Keys.F11 && !InGame) { Full(); return true; }
+		if (key == Keys.Escape && full && !menu && search.Text == "") { Full(); return true; }
 		if (key == (Keys.Control | Keys.Z) && page == "set" && !(search.Focused && search.Text != "")) { Undo(); return true; }
 		if (key == Keys.Escape) { menu = false; search.Text = ""; ActiveControl = null; Invalidate(); return true; }
 		if (page != "set" || menu || search.Focused && (key == Keys.Left || key == Keys.Right)) return base.ProcessCmdKey(ref msg, key);
@@ -1392,7 +1650,7 @@ class MainForm : Form {
 			var answer = MessageBox.Show(this, "You have unsaved changes. Save them?", Text, MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
 			if (answer == DialogResult.Cancel || answer == DialogResult.Yes && !Save()) e.Cancel = true;
 		}
-		if (!e.Cancel) hud.Dispose();
+		if (!e.Cancel) { SaveWindow(); hud.Dispose(); }
 		base.OnFormClosing(e);
 	}
 }

@@ -36,7 +36,7 @@ public static class Parts {
 		{ "kyty_emulator.exe", "cd8a5dd4d78f83f1e26e9f1a26a199ccab813245d39870f573ef19909f2d2616" }
 	};
 	static Part P(string name, string text, bool optional, params string[] files) { return new Part { Name = name, Text = text, Optional = optional, Files = files }; }
-	public const string Unlocker = "MFG Unlocker";
+	public const string Unlocker = "MFG Unlocker", Dlss5 = "DLSS 5";
 	public static Part[] List() {
 		return new[] {
 			P("NHL 27 emulator", "KytyPS5 build that runs the game.", false, "kyty_emulator.exe"),
@@ -48,10 +48,11 @@ public static class Parts {
 			P("Vulkan", "Comes with the graphics driver.", false, "system:vulkan-1.dll"),
 			P("Intel XeSS", "XeSS upscaling.", true, "libxess.dll"),
 			P(Unlocker, "Frame generation on RTX 20 and 30.", true, "root:addons\\mfg-unlocker\\MFGUnlocker.dll"),
-			P("DLSS 5", "Neural rendering. Download the file in Faceoff.", true, "nvngx.dll_dlssnr.dll", "root:addons\\dlss5\\nvngx_dlssnr.dll"),
+			P(Dlss5, "Neural rendering, experimental. Needs your own nvngx_dlssnr.dll.", true, "nvngx.dll_dlssnr.dll", "root:addons\\dlss5\\nvngx_dlssnr.dll"),
 		};
 	}
 	static string Locate(string file, string root, string build) {
+		if (file.EndsWith("nvngx_dlssnr.dll") && File.Exists(Path.Combine(root, "addons", "dlss5", "own", "nvngx_dlssnr.dll"))) return Path.Combine(root, "addons", "dlss5", "own", "nvngx_dlssnr.dll");
 		return file.StartsWith("system:") ? Path.Combine(Environment.SystemDirectory, file.Substring(7)) : file.StartsWith("root:") ? Path.Combine(root, file.Substring(5).Replace('\\', Path.DirectorySeparatorChar)) : Path.Combine(root, "builds", build, file);
 	}
 	static string Hash(string path) {
@@ -147,10 +148,8 @@ public static class Journal {
 
 public static class Report {
 	
-	static readonly Regex Hook = new Regex(@"^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+$");
-	public static bool ValidHook(string url) { return Hook.IsMatch(url); }
-	public static string GetHook(string root) { var x = Vault.Get(root, "hook"); return x != null && ValidHook(x) ? x : null; }
-	public static void SetHook(string root, string url) { Vault.Set(root, "hook", url); }
+	// A small service that passes reports to a private channel, its source is in the folder relay.
+	public const string Relay = "https://buly-reports.bully-app.workers.dev/report";
 
 	// Nothing that identifies a person or a PC belongs in a report.
 	public static string Clean(string text, string root, string game) {
@@ -238,29 +237,16 @@ public static class Report {
 		foreach (var g in all.GroupBy(x => (int)(x.Time / 300)).OrderBy(g => g.Key)) o.Append("  " + g.Key * 5 + "-" + (g.Key * 5 + 5) + " min: " + g.Count() + "x, " + Sec(g.Sum(x => x.Ms)) + " (" + string.Join(", ", g.GroupBy(x => x.Why).OrderByDescending(w => w.Sum(x => x.Ms)).Select(w => w.Key + " " + Sec(w.Sum(x => x.Ms)))) + ")\n");
 		return o.ToString().TrimEnd();
 	}
-	// The Discord message: the main facts without opening the ZIP.
-	public static string Message(string root, IDictionary<string, string> v, string why, string pc) {
-		var log = Path.Combine(root, "play_log.txt"); var run = Core.ReadRun(root); var stops = Stops(log); var o = new StringBuilder("**BULY: " + why + "** · " + pc + "\n");
-		o.Append(Core.PresetName(v) + (run == null || run.Previous ? "" : string.Format(CultureInfo.InvariantCulture, " · {0:0} fps, 1% low {1:0}, limited by {2} · {3} new shaders", run.Fps, run.Low1, run.Limit == "card" ? "GPU" : run.Limit == "processor" ? "CPU" : run.Limit ?? "?", Math.Max(0, run.FirstUse))) + "\n");
-		o.Append("```\n" + StopText(stops) + "\n```");
-		if (stops.Count > 0) o.Append("Longest: " + string.Join(", ", stops.OrderByDescending(x => x.Ms).Take(5).Select(x => "**" + Clock(x.Time) + "** " + Sec(x.Ms) + " " + x.Why + (x.Play ? "" : " (scene or menu)"))));
-		var text = Clean(o.ToString(), root, Core.GameFolder(root)); return text.Length > 1900 ? text.Substring(0, 1900) : text;
-	}
-	// Returns null when it was sent, else the reason.
-	public static string Send(string url, string file, string text) {
+	public static string Send(string file, string why) { // null when it went well
 		try {
-			if (new System.IO.FileInfo(file).Length > 9 << 20) return "the report is bigger than Discord allows";
+			var zip = File.ReadAllBytes(file); if (zip.Length > 8 << 20) return "the report is too big";
 			ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
-			var mark = "----buly" + DateTime.Now.Ticks.ToString("x"); var q = (HttpWebRequest)WebRequest.Create(url);
-			q.Method = "POST"; q.ContentType = "multipart/form-data; boundary=" + mark; q.UserAgent = "BULY"; q.Timeout = 60000; q.AllowAutoRedirect = false;
-			var body = new MemoryStream(); Action<string> w = x => { var b = Encoding.UTF8.GetBytes(x); body.Write(b, 0, b.Length); };
-			w("--" + mark + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n" + new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "content", text }, { "allowed_mentions", new Dictionary<string, object> { { "parse", new string[0] } } } }) + "\r\n");
-			w("--" + mark + "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"" + Path.GetFileName(file).Replace(' ', '_') + "\"\r\nContent-Type: application/zip\r\n\r\n");
-			var data = File.ReadAllBytes(file); body.Write(data, 0, data.Length); w("\r\n--" + mark + "--\r\n");
-			q.ContentLength = body.Length; using (var s = q.GetRequestStream()) body.WriteTo(s);
-			using (var r = (HttpWebResponse)q.GetResponse()) return (int)r.StatusCode < 300 ? null : "Discord answered " + (int)r.StatusCode;
-		} catch (WebException e) { var r = e.Response as HttpWebResponse; return r != null ? "Discord answered " + (int)r.StatusCode : e.Status.ToString(); }
+			var q = (HttpWebRequest)WebRequest.Create(Relay + "?why=" + why); q.Method = "POST"; q.ContentType = "application/zip"; q.UserAgent = "BULY"; q.Timeout = 60000; q.AllowAutoRedirect = false; q.ServicePoint.Expect100Continue = false;
+			q.ContentLength = zip.Length; using (var s = q.GetRequestStream()) s.Write(zip, 0, zip.Length);
+			using (var r = (HttpWebResponse)q.GetResponse()) return (int)r.StatusCode == 200 ? null : "the service answered " + (int)r.StatusCode;
+		} catch (WebException e) { var r = e.Response as HttpWebResponse; return r == null ? e.Status.ToString() : (int)r.StatusCode == 429 ? "too many reports at once, try again in a minute" : "the service answered " + (int)r.StatusCode; }
 		catch (Exception e) { return e.Message; }
 	}
+
 }
 }

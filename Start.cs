@@ -44,6 +44,12 @@ public static class Starter {
 		return found.Contains(text);
 	}
 
+	public static readonly string[] PadButtons = PadNames.ToArray();
+	public static bool GoodKey(string name) { return KeyNames.Contains(name) || name.Length == 1 && !char.IsWhiteSpace(name[0]) && !char.IsControl(name[0]); }
+	public static List<KeyValuePair<string, string>> Mapping(string root, bool keys) {
+		bool changed; var raw = Core.Child(Core.ReadObject(Path.Combine(root, "faceoff.json")), "settings") ?? new Dictionary<string, object>();
+		return Map(Get(raw, keys ? "keys" : "pad"), keys ? KeyDefaults : PadDefaults, keys, out changed);
+	}
 	static List<KeyValuePair<string, string>> Map(object stored, string defaults, bool keys, out bool changed) {
 		var start = defaults.Split('|').Select(x => new KeyValuePair<string, string>(x.Substring(0, x.IndexOf('=')), x.Substring(x.IndexOf('=') + 1))).ToList();
 		var raw = stored as Dictionary<string, object>;
