@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           git -c advice.detachedHead=false clone -q --depth 1 --branch v310.9.16 https://github.com/NVIDIA/DLSS sdk/dlss
-          git -c advice.detachedHead=false clone -q --depth 1 --branch v2.0.2 https://github.com/intel/xess sdk/xess
+          git -c advice.detachedHead=false clone -q --depth 1 --branch v3.0.2 https://github.com/intel/xess sdk/xess
           curl -sSfL --retry 3 -o sl.zip https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip
           mkdir -p sdk/sl; 7z x -y -osdk/sl sl.zip > /dev/null; ls sdk/sl sdk/dlss sdk/xess
           curl -sSfL --retry 3 -o gl.zip https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip
