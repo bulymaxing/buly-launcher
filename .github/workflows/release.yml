@@ -1,0 +1,58 @@
+name: Release
+on:
+  push:
+    branches: [main, 'test/**']
+    paths: [release/notes.json, installer/**, .github/workflows/release.yml, '*.cs']
+permissions:
+  contents: write
+concurrency: release-${{ github.ref }}
+jobs:
+  windows:
+    runs-on: windows-latest
+    outputs:
+      fresh: ${{ steps.publish.outputs.fresh }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pictures without metadata
+        shell: bash
+        run: python release/check_images.py
+      - name: Build BULY the same way a player does
+        shell: cmd
+        run: |
+          mkdir build\src
+          copy *.cs build\src >nul & copy *.ttf build\src >nul & copy *.txt build\src >nul & copy README.md build\src >nul & copy Build.cmd build\src >nul
+          cd build\src & call Build.cmd <nul & cd ..\..
+          if not exist build\src\BULY.exe exit /b 1
+          move build\src\BULY.exe build\BULY.exe & copy BULY-icon.txt build\BULY.ico >nul
+      - name: Build the installer
+        shell: powershell
+        run: |
+          $env:BULY_VERSION = (Get-Content version.txt)[0]
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --yes --no-progress | Out-Null }
+          & $iscc /Q installer\BULY.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Test on Windows
+        shell: powershell
+        run: installer\test.ps1
+      - uses: actions/upload-artifact@v4
+        with: { name: BULY-Setup, path: build/BULY-Setup.exe, retention-days: 7 }
+      - name: Publish the release
+        id: publish
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v="v$(head -1 version.txt | tr -d '\r')"
+          if gh release view "$v" >/dev/null 2>&1; then echo "$v already exists"; exit 0; fi
+          PYTHONUTF8=1 python release/body.py > build/body.md
+          gh release create "$v" build/BULY-Setup.exe --title "BULY ${v#v}" --notes-file build/body.md --target "$GITHUB_SHA"
+          echo "fresh=yes" >> "$GITHUB_OUTPUT"
+  discord:
+    needs: windows
+    if: needs.windows.outputs.fresh == 'yes'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 release/announce.py
+        env: { DISCORD_UPDATES: '${{ secrets.DISCORD_UPDATES }}' }
