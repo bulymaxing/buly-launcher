@@ -1,0 +1,9 @@
+build/
+*.exe
+*.old
+*.dmp
+*.log
+play_log*
+nhl27-tuner-*
+BULY-invite.dat
+BULY_logs/
