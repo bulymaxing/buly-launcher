@@ -44,7 +44,11 @@ Windows may warn about an unknown app, because the installer is not signed: **Mo
 - **Shaders:** every shader the game uses is stored and prepared before the next start. After a driver update use **SYSTEM → Health → Prepare shaders**.
 - **Frame generation on RTX 20 and 30** needs [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) and is experimental. Choose its DLL in **SYSTEM → Runtimes** and turn on hardware-accelerated GPU scheduling in Windows. It makes the picture smoother, not the controls faster.
 - **DualSense speaker:** connect the controller with a USB cable before you start the game. Volume and vibration are in **Game → Controller**.
-- **Online play and controls** are set in the Faceoff window: **SYSTEM → Health → Open Faceoff**.
+- **Controls:** **Settings → Controls** sets the keys, the mouse buttons and the controller buttons.
+- **Emulator:** BULY tells you when a newer one is out and installs it after a click in **SYSTEM → Health**. **Repair files** in **Runtimes** downloads it again. Saves and shaders stay.
+- **Memory:** **Fix it** in **SYSTEM → Health** lets Windows manage the paging file. Windows asks for permission. The old setting is kept in `engine\nhl27-tuner-paging.txt`.
+- **DLSS 5** is experimental and needs your own `nvngx_dlssnr.dll`: **SYSTEM → Runtimes → Choose file**.
+- **Online play** is not part of BULY. Set **Settings → Game → Start the game with** to Faceoff for it.
 - Options marked **test** have not been tried in the game by the emulator's author.
 
 ## Privacy
@@ -53,8 +57,8 @@ BULY has no accounts and sends nothing about you unless you say yes. It asks onc
 
 | When | Connects to | What it sends |
 |---|---|---|
-| At start, and every few hours while open | GitHub | A request for the newest version. Turn it off in **Game → Automatic updates** |
-| First start, only after you click | GitHub | A request for the emulator package |
+| At start, and every few hours while open | GitHub | A request for the newest version of BULY and of the emulator package. Turn it off in **Game → Automatic updates** |
+| First start and emulator updates, only after you click | GitHub | A request for the emulator package |
 | After every game if you said yes, or when you press **Send report** | A small service of BULY on Cloudflare, which passes it to a private Discord channel | A report: game logs, BULY settings, graphics card, processor, memory, Windows version, FPS and stutters |
 
 Before a report is saved or sent, BULY removes your user name, PC name, folders, IP and MAC addresses, e-mail addresses, Windows and device identifiers, keys and webhook addresses found in the logs. You can open the ZIP in `BULY_logs` and check it. As with any website, GitHub and Cloudflare themselves see the IP address you connect from. The service uses it only to stop floods, stores nothing and does not pass it on, so the people who read the reports do not see it. Its source is in [`relay`](relay/src/index.js).
@@ -69,7 +73,7 @@ BULY downloads its own source files from this repository, checks their checksums
 
 | Problem | What to do |
 |---|---|
-| The game closes after a few seconds | Files are probably missing in the game folder. Open Faceoff from **SYSTEM → Health**, it checks them |
+| The game closes after a few seconds | Files are probably missing in the game folder. **SYSTEM → Health** shows which ones it can tell |
 | Stutters after the second match | See **LAST GAME** and **SYSTEM → Logs** |
 | F9 or F10 does nothing | BULY has to stay open and the game has to be in front |
 | Panels are not visible over the game | Set **Display mode** to Windowed, or in NVIDIA Control Panel set **Vulkan/OpenGL present method** to **Prefer layered on DXGI Swapchain** |

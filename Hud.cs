@@ -16,6 +16,10 @@ static class Win {
 	[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
 	[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
 	[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+	[DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr window);
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int size);
+	// Windows covers a game that does not answer with a copy of its window that belongs to another program.
+	public static bool Ghost(IntPtr front, IntPtr game) { var name = new System.Text.StringBuilder(32); return game != IntPtr.Zero && IsHungAppWindow(game) && GetClassNameW(front, name, 32) > 0 && name.ToString() == "Ghost"; }
 	[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
 	[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
 	[DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
@@ -160,7 +164,7 @@ class CounterPane : Pane {
 class Hud : NativeWindow, IDisposable {
 	readonly float s; readonly MainForm main; readonly Timer timer = new Timer { Interval = 250 };
 	readonly ShaderPane shaders; readonly CounterPane counter; MainForm menu;
-	Live live; Phase shown; DateTime since, lastNew; int seenNew, tick, pid, own; double ram; bool keys; string counting = "off"; IntPtr window; DateTime opened; bool escape, touched; // F9 was pressed before: holds after a restart of the game too
+	Live live; Phase shown; DateTime since, lastNew; int seenNew, tick, pid, own; double ram; bool keys; string counting = "off"; IntPtr window; DateTime opened; bool ahead, escape, touched; // F9 was pressed before: holds after a restart of the game too
 	public Hud(float scale, MainForm main) {
 		s = scale; this.main = main; shaders = new ShaderPane(s); counter = new CounterPane(s);
 		CreateHandle(new CreateParams()); own = Process.GetCurrentProcess().Id;
@@ -202,6 +206,8 @@ class Hud : NativeWindow, IDisposable {
 		try { front = Win.GetForegroundWindow(); Win.GetWindowThreadProcessId(front, out owner); } catch { }
 		bool ours = front == IntPtr.Zero || owner == pid || owner == own && front != main.Handle; // another program or BULY's main window: leave their keys alone
 		Keys2(live != null && ours);
+		bool playing = false; try { playing = front != IntPtr.Zero && pid != 0 && (owner == pid || Win.Ghost(front, window)); } catch { }
+		if (playing != ahead) { ahead = playing; Draw(); } // Alt+Tab: the panels leave with the game
 		bool open = menu != null && menu.Visible;
 		if (open && front != menu.Handle && ours && (DateTime.Now - opened).TotalSeconds < 3) menu.TakeFocus(); // the game sometimes takes focus back at once
 		if (open != escape) { escape = open; try { if (open) Win.RegisterHotKey(Handle, 11, 0x4000, 0x1B); else Win.UnregisterHotKey(Handle, 11); } catch { } }
@@ -221,7 +227,7 @@ class Hud : NativeWindow, IDisposable {
 	}
 	void Draw() {
 		if (live == null) return;
-		bool away = menu != null && menu.Visible; try { away |= window != IntPtr.Zero && Win.IsIconic(window); } catch { }
+		bool away = !ahead || menu != null && menu.Visible; try { away |= window != IntPtr.Zero && Win.IsIconic(window); } catch { }
 		var area = Win.Area(window); var mode = main.Option("overlay");
 		if (!away && mode != "off" && shaders.Compose(live, mode == "always", (DateTime.Now - since).TotalSeconds, (DateTime.Now - lastNew).TotalSeconds)) shaders.Put(area.X + (area.Width - shaders.Width) / 2, area.Y + (int)(40 * s));
 		else shaders.Hide();

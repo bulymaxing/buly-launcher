@@ -345,7 +345,7 @@ class MainForm : Form {
 			padNeeded = Report.PadPort(Path.Combine(root, "play_log.txt"));
 			backups = Core.Backups(root);
 			if (!Running("kyty_emulator")) Journal.Archive(root);
-			VerifyParts();
+			VerifyParts(); LoadMaps();
 		} catch (Exception e) { Say(e.Message, true); }
 		Invalidate();
 	}
@@ -412,6 +412,7 @@ class MainForm : Form {
 	class Tip { public bool Ok; public string Name, Text; }
 	List<Tip> tipList; DateTime tipTime; string tipFor;
 	// Drawn on every mouse move, so the checks run at most once in 5 s.
+	const string MemoryTip = "Memory and paging file";
 	List<Tip> Advice2() {
 		var now = v["frame_gen"] + unlocker + Pc.Hz + Pc.Commit + root;
 		if (tipList == null || tipFor != now || (DateTime.Now - tipTime).TotalSeconds > 5) { tipList = MakeTips(); tipTime = DateTime.Now; tipFor = now; }
@@ -419,7 +420,7 @@ class MainForm : Form {
 	}
 	List<Tip> MakeTips() {
 		var list = new List<Tip>(); Action<bool, string, string> t = (ok, name, text) => list.Add(new Tip { Ok = ok, Name = name, Text = text });
-		if (Pc.Commit > 0) t(Pc.Commit >= 34, "Memory and paging file", Pc.Commit.ToString("0") + " GB in total" + (Pc.Commit >= 34 ? "" : ". A match needs about 28 GB, press Fix it in Faceoff"));
+		if (Pc.Commit > 0) t(Pc.Commit >= 34, MemoryTip, Pc.Commit.ToString("0") + " GB in total" + (Pc.Commit >= 34 ? "" : ". A match needs about 28 GB"));
 		if (Pc.Ram > 0) t(Pc.Ram > 15, "RAM", Pc.Ram.ToString("0") + " GB" + (Pc.Ram > 15 ? "" : ". The game needs at least 16 GB"));
 		if (Pc.MaxHz > 0) t(Pc.Hz >= Pc.MaxHz - 1 || Pc.Hz < 24, "Monitor", "Runs at " + Pc.Hz + " of " + Pc.MaxHz + " Hz" + (Pc.Hz >= Pc.MaxHz - 1 ? "" : ". Raise it in Windows, Display, Advanced display"));
 		t(!Pc.Saver, "Power plan", Pc.Saver ? "Power saver is on. Switch to Balanced or High performance" : "Not saving power");
@@ -448,6 +449,7 @@ class MainForm : Form {
 	void Watch() {
 		StopStep(); Install();
 		if (root != null && disk["update"] == "on" && !InGame && (DateTime.Now - lastLook).TotalHours > 3) { lastLook = DateTime.Now; Look(false); }
+		if (!InGame && root != null && !Covered) LookPack();
 		if (page == "sys" && tab == "Logs") LoadLog(false);
 		if (preparing && game != null) PrepareStep();
 		if (resume != null) { if (DateTime.Now < resume) return; resume = null; if (game == null) Play(); return; }
@@ -548,7 +550,7 @@ class MainForm : Form {
 			// New shaders from the last game, or some left over from the last start: this start gets the time to build all of them.
 			int wait = NoShaders() ? 0 : shaders != null && shaders.Late > 0 ? shaders.Late : run != null && run.FirstUse >= 50 ? run.FirstUse : 0;
 			played = new Dictionary<string, string>(v); game = Starter.Run(root, v, wait > 0 ? new Dictionary<string, string> { { Core.Find("prebuild").Key, "120000" } } : null); began = DateTime.Now; started = v["frame_gen"];
-			if (game == null) Ended(null); else Say(wait > 0 ? "NHL 27 is starting and prepares " + Pane.N(wait) + " new shaders. Keep BULY open." : "NHL 27 is starting. Keep BULY open for the in-game panel.", false);
+			mapWas = null; if (game == null) Ended(null); else Say(wait > 0 ? "NHL 27 is starting and prepares " + Pane.N(wait) + " new shaders. Keep BULY open." : "NHL 27 is starting. Keep BULY open for the in-game panel.", false);
 		} catch (Exception e) { game = null; Say("Could not start the game: " + e.Message, true); }
 	}
 	// Closes the window politely, so the game and the shader list can finish writing. By force only on another click.
@@ -599,7 +601,7 @@ class MainForm : Form {
 	void Look(bool asked) {
 		if (root == null) return;
 		if (looking || ready != null) return;
-		looking = true; spun = 0; string folder = root; if (asked) Say("Looking for updates…", false);
+		looking = true; spun = 0; string folder = root; if (asked) LookPack(true); if (asked) Say("Looking for updates…", false);
 		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
 			var found = Updater.Check(); if (found != null && found.Error == null) try { BeginInvoke((Action)delegate { coming = found.Version; step = done = 0; total = found.Files.Count; menu = false; Invalidate(); }); } catch (InvalidOperationException) { }
 			string made = null, error = found == null ? null : found.Error;
@@ -618,17 +620,18 @@ class MainForm : Form {
 	}
 	// Update progress over the whole window. Stays out of the way during play and with unsaved changes, the line below is enough then.
 	string coming; int step, done, total; DateTime installAt; bool fresh;
-	bool Covered { get { return !InGame && (fresh || first || picking || consent || root == null || coming != null && game == null && !outside && !Dirty); } }
+	bool Covered { get { return !InGame && (fresh || first || picking || consent || grab != null && grab.StartsWith("pad:") || root == null || coming != null && game == null && !outside && !Dirty); } }
 	void Cover(Graphics g) {
 		zones.Clear();
 		using (var b = new SolidBrush(Color.FromArgb(205, 6, 5, 5))) g.FillRectangle(b, -ox, -oy, ClientSize.Width, ClientSize.Height);
 		if (fresh) { News(g); return; }
+		if (grab != null && grab.StartsWith("pad:")) { PadPicker(g); return; }
 		if (consent && root != null) { Consent(g); return; }
 		if (picking && root != null) { GamePicker(g); return; }
 		if (first) { FirstGame(g); return; }
 		if (coming == null) { Setup(g); return; }
 		Box(g, R(320, 196, 540, 372), 16, Card, Line);
-		bool face = root == null; T(g, face ? "SETTING UP" : "UPDATING", h2, Hot, R(356, 222, 300, 28)); T(g, face ? coming : "BULY " + coming, logo, Ink, R(356, 250, 460, 50));
+		bool face = root == null || renewing; T(g, renewing ? "UPDATING" : face ? "SETTING UP" : "UPDATING", h2, Hot, R(356, 222, 300, 28)); T(g, face ? coming : "BULY " + coming, logo, Ink, R(356, 250, 460, 50));
 		var names = face ? new[] { "Download from its GitHub page", "Unpack", "Ready" } : new[] { "Download and check", "Build for this PC", "Restart" };
 		for (int i = 0; i < 3; i++) {
 			int y = 326 + i * 48; bool was = i < step, now = i == step; var dot = R(356, y, 30, 30);
@@ -639,7 +642,7 @@ class MainForm : Form {
 			if (now) T(g, i == 0 ? done + " of " + total + (face ? " MB" : " files") : "Working…", small, Soft, R(640, y, 184, 30), One | TextFormatFlags.Right);
 		}
 		float part = step == 0 ? .7f * done / Math.Max(1, total) : step == 1 ? .82f : 1; Box(g, R(356, 482, 468, 10), 5, Field, Color.Empty); Box(g, R(356, 482, Math.Max(10, 468 * part), 10), 5, Hot, Color.Empty);
-		T(g, face ? "This happens only once. You can leave it running." : "BULY closes and opens again by itself.", small, Soft, R(356, 508, 468, 30));
+		T(g, renewing ? "Your saves, shaders and settings stay." : face ? "This happens only once. You can leave it running." : "BULY closes and opens again by itself.", small, Soft, R(356, 508, 468, 30));
 	}
 	// First start without Faceoff
 	string setupError = "";
@@ -663,6 +666,45 @@ class MainForm : Form {
 				Invalidate();
 			}); } catch (InvalidOperationException) { }
 		});
+	}
+	// The emulator package: BULY tells about a newer one and puts it in after a click. The same way repairs the files.
+	Engine.Release newer; bool renewing; DateTime lastPack;
+	void LookPack(bool asked = false) { // by itself only with automatic updates on
+		if (root == null || !asked && (disk["update"] != "on" || (DateTime.Now - lastPack).TotalHours < 6)) return; lastPack = DateTime.Now; var here = root;
+		System.Threading.ThreadPool.QueueUserWorkItem(delegate { try { var x = Engine.Newest(); if (Engine.Newer(x.Version, Engine.Installed(here))) BeginInvoke((Action)delegate { newer = x; Invalidate(); }); } catch { } });
+	}
+	void NewPack() { RenewPack(false); }
+	void RenewPack(bool repair) {
+		if (looking || renewing || !Free()) return; if (Dirty) { Say("Save your changes first.", true); return; }
+		renewing = looking = true; coming = "Emulator package"; step = done = 0; total = 1; var here = root; var last = DateTime.MinValue; Invalidate();
+		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+			string error = null; Engine.Release got = null;
+			try { got = Engine.Newest(); Engine.Renew(here, got, (n, a, b) => { if ((DateTime.Now - last).TotalMilliseconds < 80 && a != b) return; last = DateTime.Now; try { BeginInvoke((Action)delegate { step = n; done = a; total = b; Invalidate(); }); } catch (InvalidOperationException) { } }); }
+			catch (WebException e) { error = e.Response is HttpWebResponse ? "GitHub answered " + (int)((HttpWebResponse)e.Response).StatusCode : "no connection"; } catch (Exception e) { error = e.Message; }
+			try { BeginInvoke((Action)delegate {
+				renewing = looking = false; coming = null; if (error == null) newer = null; stamp = null; packOf = "?"; try { Core.Repair(root); } catch { } Reload();
+				Say(error != null ? "The emulator could not be " + (repair ? "repaired" : "updated") + ": " + error + "." : "The emulator is " + (repair ? "repaired" : "updated to " + got.Version) + ". Your saves and shaders are untouched.", error != null);
+			}); } catch (InvalidOperationException) { }
+		});
+	}
+	// The paging file: a match needs about 28 GB of memory with it. Windows asks for the permission itself.
+	void FixMemory() {
+		const string where = @"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", all = @"?:\pagefile.sys"; string[] now;
+		try { using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(where)) now = k.GetValue("PagingFiles") as string[] ?? new string[0]; } catch (Exception e) { Say(e.Message, true); return; }
+		if (now.Length == 1 && now[0].Trim().Equals(all, StringComparison.OrdinalIgnoreCase)) { Say("Windows already manages the paging file. Restart the PC, free up space on drive C and close other large programs.", true); return; }
+		if (MessageBox.Show(this, "BULY lets Windows manage the size of the paging file, so there is enough memory for a match.\n\nWindows will ask for permission. Restart the PC afterwards.\n\nThe setting now: " + (now.Length == 0 ? "off" : string.Join(", ", now)), "Paging file", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+		try { File.WriteAllLines(Path.Combine(root, "nhl27-tuner-paging.txt"), now); } catch { }
+		System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+			bool ok = false; try { using (var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "reg.exe"), "add \"HKLM\\" + where + "\" /v PagingFiles /t REG_MULTI_SZ /d \"" + all + "\" /f") { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden })) { p.WaitForExit(); ok = p.ExitCode == 0; } } catch { }
+			try { BeginInvoke((Action)delegate { Say(ok ? "Done. Restart the PC and the memory will be enough." : "The paging file was not changed.", !ok); }); } catch (InvalidOperationException) { }
+		});
+	}
+	void PickDlss5() {
+		if (!Free()) return;
+		using (var dialog = new OpenFileDialog { Title = "Pick nvngx_dlssnr.dll", Filter = "DLSS 5 (nvngx_dlssnr.dll)|*.dll" }) {
+			if (dialog.ShowDialog(this) != DialogResult.OK) return;
+			try { Core.SetDlss5(root, dialog.FileName); Say("DLSS 5 is ready. Turn it on in Graphics.", false); } catch (Exception e) { Say(e.Message, true); } VerifyParts();
+		}
 	}
 	void TidyUp() {
 		if (!Free()) return;
@@ -1002,7 +1044,7 @@ class MainForm : Form {
 		if (!InGame && !Covered && Real(JoinBox).Contains(e.ClipRectangle)) { Scene(g, Real(JoinBox)); Join(g); return; } // only the button moves
 		zones.Clear();
 		// The content is drawn first and clipped, the header and footer go over it.
-		if (page == "set") { Settings(g); Side(g); } else if (page == "saves") SavesPage(g); else if (page == "sys") SystemPage(g); else RunPage(g);
+		if (OnControls) KeysPage(g); else if (page == "set") { Settings(g); Side(g); } else if (page == "saves") SavesPage(g); else if (page == "sys") SystemPage(g); else RunPage(g);
 		Header(g); Footer(g);
 		if (menu) Menu(g);
 		if (Covered) Cover(g);
@@ -1082,7 +1124,7 @@ class MainForm : Form {
 		// Sections
 		x = 36;
 		string current = Current;
-		foreach (var name in Core.Sections) {
+		foreach (var name in Core.Sections.Concat(new[] { ControlsTab })) {
 			var n = name; float w; var r = TabTitle(g, n, x, n == current, hover == "sec" + n, out w);
 			Add("sec" + n, r, delegate { Section(n); });
 			x += w + 32;
@@ -1132,7 +1174,7 @@ class MainForm : Form {
 		T(g, live == null ? "" : "1% low " + live.Low1.ToString("0") + "  ·  " + Pane.N(live.Ready) + " shaders ready", small, Soft, R(36, 107, 500, 22));
 		if (live != null && live.Real > 0) T(g, (live.Real * (made ? host.hud.Times : 1)).ToString("0") + " FPS" + (made ? "  (" + live.Real.ToString("0") + " real)" : ""), logo, Ink, R(644, 84, 500, 46), One | TextFormatFlags.Right);
 	}
-	void Section(string n) { part = n; page = "set"; onlyChanged = false; search.Text = ""; scroll = 0; if (Core.Find(selected).Section != n) selected = Core.All.First(x => x.Section == n).Id; Invalidate(); }
+	void Section(string n) { part = n; page = "set"; onlyChanged = false; search.Text = ""; scroll = 0; grab = null; if (n != ControlsTab && Core.Find(selected).Section != n) selected = Core.All.First(x => x.Section == n).Id; Invalidate(); }
 
 	void Settings(Graphics g) {
 		var view = R(0, Top, SideX - 16, Foot - Top);
@@ -1224,6 +1266,91 @@ class MainForm : Form {
 		Add("left" + id, left, delegate { Step(id, -1); }, true); Add("right" + id, right, delegate { Step(id, 1); }, true);
 	}
 
+	// --- controls: which key or button does what. Saved right away, the game takes them at its start. ---
+	const string ControlsTab = "Controls"; string grab; List<KeyValuePair<string, string>> keyMap = new List<KeyValuePair<string, string>>(), padMap = new List<KeyValuePair<string, string>>();
+	bool OnControls { get { return page == "set" && !Whole && part == ControlsTab; } }
+	static readonly string[][] Moves = {
+		new[] { "Sticks", "LeftStickUp=Left stick up", "LeftStickDown=Left stick down", "LeftStickLeft=Left stick left", "LeftStickRight=Left stick right", "L3=Left stick press, L3", "RightStickUp=Right stick up", "RightStickDown=Right stick down", "RightStickLeft=Right stick left", "RightStickRight=Right stick right", "R3=Right stick press, R3" },
+		new[] { "Buttons", "Cross=Cross", "Circle=Circle", "Square=Square", "Triangle=Triangle", "L1=L1", "R1=R1", "L2=L2", "R2=R2" },
+		new[] { "Directions", "Up=D-pad up", "Down=D-pad down", "Left=D-pad left", "Right=D-pad right" },
+		new[] { "Menu", "Options=Options", "TouchPad=Touchpad press", "TouchPadRight=Touchpad press, right side", "TouchPadMode=Touchpad mode", "SpeakerVolume=Controller speaker volume", "VibrationIntensity=Vibration strength", "TriggerEffectIntensity=Trigger strength" } };
+	static readonly Dictionary<string, string> PadWords = new Dictionary<string, string> { { "South", "A / Cross" }, { "East", "B / Circle" }, { "West", "X / Square" }, { "North", "Y / Triangle" }, { "LeftShoulder", "LB / L1" }, { "RightShoulder", "RB / R1" }, { "LeftTrigger", "LT / L2" }, { "RightTrigger", "RT / R2" },
+		{ "DpadUp", "D-pad up" }, { "DpadDown", "D-pad down" }, { "DpadLeft", "D-pad left" }, { "DpadRight", "D-pad right" }, { "LeftStick", "Left stick press" }, { "RightStick", "Right stick press" }, { "Start", "Menu / Options" }, { "Back", "View / Create" }, { "Touchpad", "Touchpad" }, { "Guide", "Xbox / PS" }, { "Misc1", "Share / Mic" } };
+	void LoadMaps() { try { keyMap = Starter.Mapping(root, true); padMap = Starter.Mapping(root, false); } catch { } }
+	void SetMap(bool keys, string what, string value) { // null = everything back to the defaults
+		if (Running("Faceoff")) { Say("Faceoff is open. Close it and try again.", true); return; }
+		Dictionary<string, string> next = null; string lost = null;
+		if (what != null) {
+			next = (keys ? keyMap : padMap).ToDictionary(x => x.Key, x => x.Value); var before = next[what];
+			if (value != "") foreach (var k in next.Keys.ToList()) if (k != what && next[k] == value) { next[k] = before; lost = k; } // one key does one thing, so the two trade places
+			next[what] = value;
+		}
+		bool game = Running("kyty_emulator"); if (!game) mapWas = null; else if (mapWas == null) mapWas = MapText(); // what the running game uses
+		var late = game ? " It applies after the game restarts." : "";
+		try { Core.SetMap(root, keys ? "keys" : "pad", next); LoadMaps(); Say((what == null ? "The default " + (keys ? "keys" : "buttons") + " are back." : lost == null ? "Saved." : next[lost] == "" ? Word(lost) + " has no " + (keys ? "key" : "button") + " now. Saved." : Word(what) + " and " + Word(lost) + " traded places. Saved.") + late, lost != null && next[lost] == ""); } catch (Exception e) { Say(e.Message, true); }
+	}
+	string mapWas; string MapText() { return string.Join("|", keyMap.Concat(padMap).Select(x => x.Key + "=" + x.Value)); }
+	bool MapWaits { get { if (mapWas == null) return false; if (!Running("kyty_emulator")) { mapWas = null; return false; } return mapWas != MapText(); } }
+	static string Word(string id) { foreach (var group in Moves) foreach (var x in group.Skip(1)) if (x.StartsWith(id + "=")) return x.Substring(id.Length + 1); return id; }
+	void KeysPage(Graphics g) {
+		var view = R(0, Top, SideX - 16, Foot - Top); g.SetClip(view); rows.Clear();
+		float y0 = Top + 18, y = y0 - scroll;
+		T(g, "Action", small, Soft, R(54, y, 200, 24)); T(g, "Keyboard and mouse", small, Soft, R(354, y, 200, 24), Mid); T(g, "Controller", small, Soft, R(566, y, 200, 24), Mid); y += 32;
+		foreach (var group in Moves) {
+			T(g, group[0], h2, Soft, R(54, y, 300, 26)); float after = 54 + Width(group[0], h2) / s + 14; Fade(g, after, y + 13, 772 - after, Color.FromArgb(70, 190, 170, 150)); y += 32;
+			foreach (var x in group.Skip(1)) {
+				var id = x.Substring(0, x.IndexOf('=')); var name = x.Substring(x.IndexOf('=') + 1);
+				if (y > Top - 60 && y < Foot) {
+					using (var path = Round(R(36, y, 736, 46), P(9))) using (var b = new SolidBrush(Color.FromArgb(150, 25, 22, 20))) g.FillPath(b, path);
+					T(g, name, body, Ink, R(54, y, 292, 46), One | TextFormatFlags.EndEllipsis);
+					Cell(g, true, id, R(354, y + 5, 200, 36)); if (padMap.Any(a => a.Key == id)) Cell(g, false, id, R(566, y + 5, 200, 36));
+				}
+				y += 50;
+			}
+			y += 10;
+		}
+		content = (int)(y + scroll - y0) + 20; int visible = Foot - Top;
+		g.ResetClip(); if (content > visible) { float size = Math.Max(50, visible * visible / (float)content), at = Top + (visible - size) * scroll / (content - visible); Box(g, R(SideX - 14, at + 4, 5, size - 8), 3, dragging ? Soft : Dim, Color.Empty); }
+		// what to do
+		Box(g, R(SideX, Top + 18, 340, 196), 10, Card, Line); T(g, "How it works", h1, Ink, R(SideX + 18, Top + 30, 304, 34));
+		Para(g, "Click a field, then press the key or the mouse button you want. Esc cancels, right click empties the field.", body, Soft, SideX + 18, Top + 70, 304);
+		Para(g, "The names are those of the PS5 controller. What they do on the ice is set in the game.", small, Soft, SideX + 18, Top + 158, 304);
+		Button(g, "defkeys", "Default keys", R(SideX, Top + 230, 164, 42), delegate { SetMap(true, null, null); }); Button(g, "defpad", "Default buttons", R(SideX + 176, Top + 230, 164, 42), delegate { SetMap(false, null, null); });
+		if (MapWaits) { Box(g, R(SideX, Top + 290, 340, 92), 10, Card, Hot); T(g, "Restart the game", h2, Hot, R(SideX + 18, Top + 300, 304, 26)); Para(g, "It still runs with the old controls. The new ones work after you close it and start it again.", small, Ink, SideX + 18, Top + 328, 304); }
+	}
+	void Cell(Graphics g, bool keys, string id, Rectangle r) {
+		var zone = (keys ? "key:" : "pad:") + id; bool wait = grab == zone, on = hover == zone; var now = (keys ? keyMap : padMap).Where(x => x.Key == id).Select(x => x.Value).FirstOrDefault() ?? "";
+		Box(g, r, 8, Field, wait || on ? Hot : Color.FromArgb(62, 56, 51)); string word;
+		T(g, wait ? "Press a key…" : now == "" ? "–" : keys ? now.Replace("Mouse:", "Mouse ").Replace("Return", "Enter") : PadWords.TryGetValue(now, out word) ? word : now, bold, wait ? Hot : now == "" ? Dim : Ink, r, Mid | TextFormatFlags.EndEllipsis);
+		Add(zone, r, delegate { grab = zone; }, true);
+	}
+	// The emulator gets a button from a list, so it works with every controller, connected or not.
+	void PadPicker(Graphics g) {
+		var id = grab.Substring(4); int n = Starter.PadButtons.Length, lines = (n + 2) / 3; float h = 190 + lines * 48, top = (H - h) / 2;
+		Box(g, R(270, top, 640, h), 16, Card, Line); T(g, "CONTROLLER", h2, Hot, R(306, top + 26, 300, 28)); T(g, Word(id), logo, Ink, R(306, top + 54, 560, 50), One | TextFormatFlags.EndEllipsis);
+		var now = padMap.Where(x => x.Key == id).Select(x => x.Value).FirstOrDefault();
+		for (int i = 0; i < n; i++) { var b = Starter.PadButtons[i]; string word; Button(g, "pick" + b, PadWords.TryGetValue(b, out word) ? word : b, R(306 + i % 3 * 192, top + 116 + i / 3 * 48, 184, 40), delegate { grab = null; SetMap(false, id, b); }, b == now); }
+		Button(g, "padnone", "Nothing", R(306, top + h - 62, 120, 40), delegate { grab = null; SetMap(false, id, ""); }); Button(g, "padback", "Cancel", R(754, top + h - 62, 120, 40), delegate { grab = null; });
+	}
+	[DllImport("user32.dll")] static extern short GetKeyState(int key);
+	[DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint how);
+	static string KeyName(Keys k, bool extended) { // null = this key can't be used
+		if (k == Keys.ShiftKey) return GetKeyState(0xA0) < 0 ? "Left Shift" : null; if (k == Keys.ControlKey) return GetKeyState(0xA2) < 0 ? "Left Ctrl" : null; if (k == Keys.Menu) return GetKeyState(0xA4) < 0 ? "Left Alt" : null;
+		if (k == Keys.Return) return extended ? "Keypad Enter" : "Return"; if (k >= Keys.NumPad0 && k <= Keys.NumPad9) return "Keypad " + (k - Keys.NumPad0); if (k == Keys.F9 || k == Keys.F10 || k == Keys.F11) return null; // BULY and the emulator use them
+		var names = new Dictionary<Keys, string> { { Keys.Back, "Backspace" }, { Keys.Capital, "CapsLock" }, { Keys.Prior, "PageUp" }, { Keys.Next, "PageDown" }, { Keys.Divide, "Keypad /" }, { Keys.Multiply, "Keypad *" }, { Keys.Subtract, "Keypad -" }, { Keys.Add, "Keypad +" }, { Keys.Decimal, "Keypad ." } };
+		string name; if (names.TryGetValue(k, out name)) return name; if (Starter.GoodKey(k.ToString()) && k.ToString().Length > 1) return k.ToString();
+		uint c = MapVirtualKeyW((uint)k, 2); if (c == 0 || (c & 0x80000000) != 0) return null; name = char.ToUpperInvariant((char)c).ToString(); if (!Starter.GoodKey(name)) return null; return c > 127 ? ((char)c).ToString() : name;
+	}
+	bool GrabKey(Keys key, bool extended) {
+		if (grab == null) return false; var k = key & Keys.KeyCode; if (k == Keys.Escape) { grab = null; Invalidate(); return true; } if (!grab.StartsWith("key:")) return true;
+		var name = KeyName(k, extended); if (name == null) { Say("That key can't be used. Try another one.", true); return true; }
+		var id = grab.Substring(4); grab = null; SetMap(true, id, name); Invalidate(); return true;
+	}
+	void GrabMouse(MouseEventArgs e) { // a click while a field waits
+		var id = grab.Substring(4); var z = At(e.Location); if (e.Button == MouseButtons.Left && (z == null || z.Id != grab)) { grab = null; if (z != null && z.Id != "find") z.Click(); Invalidate(); return; }
+		var name = e.Button == MouseButtons.Left ? "Mouse:Left" : e.Button == MouseButtons.Right ? "Mouse:Right" : e.Button == MouseButtons.Middle ? "Mouse:Middle" : e.Button == MouseButtons.XButton1 ? "Mouse:X1" : "Mouse:X2"; grab = null; SetMap(true, id, name); Invalidate();
+	}
+
 	void Side(Graphics g) {
 		// What is really drawn
 		Box(g, R(SideX, Top + 18, 340, 84), 10, Card, Line);
@@ -1291,6 +1418,7 @@ class MainForm : Form {
 	}
 	void SystemPage(Graphics g) { if (tab == "Runtimes") RuntimesPage(g); else if (tab == "Logs") LogsPage(g); else HealthPage(g); }
 
+	string packOf = "?", packIs, gameOf, gameGone; DateTime gameAt;
 	void HealthPage(Graphics g) {
 		var tips = Advice2(); var wrong = tips.Where(t => !t.Ok).ToList();
 		var game2 = root == null ? "" : Core.GameFolder(root); bool hasGame = game2 != "" && File.Exists(Path.Combine(game2, "eboot.bin"));
@@ -1310,19 +1438,20 @@ class MainForm : Form {
 		var shade = preparing ? "Preparing, " + (hud.Now == null || hud.Now.Total == 0 ? "please wait" : Pane.N(hud.Now.Ready) + " of " + Pane.N(hud.Now.Total)) : shaders == null ? "The list is made during your first match. Don't skip the cutscenes." :
 			Pane.N(shaders.Stored) + " stored, " + Pane.N(shaders.Built) + " built at the last start" + (shaders.Late > 0 ? ", " + shaders.Late + " not finished" : "") + "  ·  " + (cache / 1048576.0).ToString("0") + " MB";
 		Check(g, ref y, preparing || shaders == null ? (bool?)null : shaders.Late == 0, "Shaders", shade, preparing ? "Working…" : "Prepare shaders", Prepare);
-		Check(g, ref y, hasGame, "Game folder", hasGame ? game2 : game2 == "" ? "Pick your NHL 27 folder, the one with eboot.bin" : "eboot.bin is missing in: " + game2, "Change", delegate { PickGame(); });
-		Check(g, ref y, root != null && build != null, "Faceoff", root == null ? "Not found" : root + (build == null ? " – no build" : "  ·  build " + build), Engine.CanTidy(root) ? "Tidy up" : "Change", Engine.CanTidy(root) ? (Action)TidyUp : Browse);
+		if (gameOf != game2 || (DateTime.Now - gameAt).TotalSeconds > 20) { gameOf = game2; gameAt = DateTime.Now; gameGone = hasGame ? Finder.Missing(game2) : null; }
+		Check(g, ref y, hasGame && gameGone == null, "Game folder", hasGame ? gameGone != null ? "Missing: " + gameGone : game2 : game2 == "" ? "Pick your NHL 27 folder, the one with eboot.bin" : "eboot.bin is missing in: " + game2, "Change", delegate { PickGame(); });
+		if (packOf != root) { packOf = root; packIs = root == null ? null : Engine.Installed(root); }
+		Check(g, ref y, newer != null ? (bool?)null : root != null && build != null, "Emulator" + (packIs == null ? "" : "  " + packIs), newer != null ? "Version " + newer.Version + " is out, " + (newer.Size >> 20) + " MB" : root == null ? "Not found" : root + (build == null ? " – no build" : "  ·  build " + build), newer != null ? "Update emulator" : Engine.CanTidy(root) ? "Tidy up" : "Change", newer != null ? (Action)NewPack : Engine.CanTidy(root) ? (Action)TidyUp : Browse);
 		Check(g, ref y, verifying || !checkedAll ? (bool?)null : fine == need, "Runtimes", verifying ? "Checking…" : fine + " of " + need + " verified", "Show", delegate { tab = "Runtimes"; });
 		y += 14; T(g, "PC recommendations", h2, Ink, R(54, y, 400, 26)); y += 32;
 		int shown = Math.Min(3, wrong.Count);
-		for (int i = 0; i < shown; i++) { T(g, wrong[i].Name, bold, Warn, R(54, y, 210, 24), One | TextFormatFlags.EndEllipsis); T(g, wrong[i].Text, small, Ink, R(268, y, 502, 24), One | TextFormatFlags.EndEllipsis); y += 26; }
+		for (int i = 0; i < shown; i++) { T(g, wrong[i].Name, bold, Warn, R(54, y, 210, 24), One | TextFormatFlags.EndEllipsis); T(g, wrong[i].Text, small, Ink, R(268, y, 502, 24), One | TextFormatFlags.EndEllipsis); if (wrong[i].Name == MemoryTip) Button(g, "fixmem", "Fix it", R(692, y - 2, 82, 28), FixMemory); y += 28; }
 		T(g, (wrong.Count > shown ? "+" + (wrong.Count - shown) + " more in the report  ·  " : "") + tips.Count(t => t.Ok) + " checks passed", small, Color.FromArgb(94, 208, 122), R(54, y, 600, 24));
 		Box(g, R(SideX, Top + 120, 340, 250), 10, Card, Line);
 		T(g, "Need help?", h1, Ink, R(SideX + 18, Top + 136, 304, 34));
 		Para(g, "A report sends BULY the logs, your settings and the PC check. Names and folders are removed first.", body, Soft, SideX + 18, Top + 174, 304);
 		ReportButton(g, R(SideX + 18, Top + 262, 304, 40));
-		Button(g, "olog", "Open logs folder", R(SideX + 18, Top + 314, 146, 40), delegate { if (root != null) OpenFolder(Path.Combine(root, Journal.Folder)); });
-		Button(g, "oface", "Open Faceoff", R(SideX + 176, Top + 314, 146, 40), delegate { if (Dirty) Say("Save your changes first.", true); else OpenFaceoff(); });
+		Button(g, "olog", "Open logs folder", R(SideX + 18, Top + 314, 304, 40), delegate { if (root != null) OpenFolder(Path.Combine(root, Journal.Folder)); });
 	}
 
 	void RuntimesPage(Graphics g) {
@@ -1335,10 +1464,11 @@ class MainForm : Form {
 			T(g, p.Name + (p.Version == "" ? "" : "  " + p.Version), bold, Ink, R(54, y + 3, 420, 22), One | TextFormatFlags.EndEllipsis); T(g, p.Text, small, Soft, R(54, y + 23, 420, 20), One | TextFormatFlags.EndEllipsis);
 			T(g, p.Detail, small, p.Level == 2 ? Warn : Soft, R(490, y, 500, 46), One | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
 			if (p.Name == Parts.Unlocker && p.Level == 3) Button(g, "pickmfg", "Choose file", R(1026, y + 5, 118, 36), PickUnlocker);
+			else if (p.Name == Parts.Dlss5 && p.Level == 3) Button(g, "pickd5", "Choose file", R(1026, y + 5, 118, 36), PickDlss5);
 			else T(g, p.State == "" ? "…" : p.State, bold, p.Level == 1 ? green : p.Level == 2 ? Warn : Soft, R(1004, y, 140, 46), One | TextFormatFlags.Right);
 			y += 46; if (p != parts[parts.Length - 1]) using (var pen = new Pen(Color.FromArgb(130, Line), s)) g.DrawLine(pen, P(54), P(y), P(1144), P(y));
 		}
-		T(g, parts.Any(p => p.Level == 2) ? "To repair the files, open Faceoff and download the build again." : "", small, Warn, R(700, Top + 12, 300, 38), TextFormatFlags.WordBreak);
+		if (parts.Any(p => p.Level == 2 && !p.Optional)) Button(g, "repair", "Repair files", R(876, Top + 12, 130, 38), delegate { RenewPack(true); }, true);
 	}
 
 	// --- logs ---
@@ -1479,7 +1609,10 @@ class MainForm : Form {
 	}
 	protected override void OnMouseLeave(EventArgs e) { hover = null; Invalidate(); }
 	protected override void OnMouseClick(MouseEventArgs e) {
-		if (e.Button != MouseButtons.Left || dragging) return;
+		if (dragging) return;
+		if (grab != null && grab.StartsWith("key:")) { GrabMouse(e); return; }
+		if (e.Button == MouseButtons.Right && OnControls && !Covered) { var a = At(e.Location); if (a != null && (a.Id.StartsWith("key:") || a.Id.StartsWith("pad:"))) { SetMap(a.Id[0] == 'k', a.Id.Substring(4), ""); Invalidate(); } return; }
+		if (e.Button != MouseButtons.Left) return;
 		var z = At(e.Location);
 		if (z != null) { z.Click(); Invalidate(); }
 	}
@@ -1488,6 +1621,8 @@ class MainForm : Form {
 		if (Covered) return;
 		if (page == "sys" && tab == "Logs" && !menu) { follow = false; logScroll = Math.Max(0, Math.Min(Math.Max(0, lines.Count - LogFit), logScroll - e.Delta / 120 * 4)); if (logScroll == lines.Count - LogFit) follow = true; Invalidate(); return; } if (page == "set" && !menu) ScrollTo(scroll - e.Delta / 120 * 84); }
 	protected override bool ProcessCmdKey(ref Message msg, Keys key) {
+		if (GrabKey(key, ((long)msg.LParam >> 24 & 1) != 0)) return true;
+		if (OnControls && (key == Keys.Left || key == Keys.Right || key == Keys.Up || key == Keys.Down)) { if (key == Keys.Up || key == Keys.Down) ScrollTo(scroll + (key == Keys.Up ? -50 : 50)); return true; }
 		if (consent && !fresh) return key != (Keys.Alt | Keys.F4); // a choice needs a click
 		if (picking && !fresh) { if (key == Keys.Escape) { picking = false; after = null; Invalidate(); } return key != (Keys.Alt | Keys.F4); }
 		if (first && !fresh) { if (key == Keys.Enter) GoFirst(); else if (key == Keys.Escape) first = false; if (key != (Keys.Alt | Keys.F4)) { Invalidate(); return true; } }

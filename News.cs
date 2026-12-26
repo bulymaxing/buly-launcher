@@ -2,12 +2,12 @@
 // Made from release/notes.json.
 static class WhatsNew {
 	public static readonly string[][] Items = {
-		new[] { "Recommended settings", "Picked for your PC, then tuned by your real FPS" },
-		new[] { "Ready in a few clicks", "BULY gets the emulator and sets it up for you" },
-		new[] { "Just BULY.exe to see", "The installer tidies everything into one hidden folder" },
-		new[] { "Updates itself", "Restart BULY and you are on the newest version" },
-		new[] { "Stutters explained", "Every stop with its time and its cause" },
-		new[] { "You decide", "Reports only with your yes, without names and addresses" },
+		new[] { "Your own controls", "Keys, mouse and controller buttons in Settings" },
+		new[] { "Emulator updates", "One click, your saves and shaders stay" },
+		new[] { "Repair files", "Puts a damaged emulator back in order" },
+		new[] { "Memory fix", "One click when a match needs more room" },
+		new[] { "Game check", "Shows which game files are missing" },
+		new[] { "Your DLSS 5 file", "Choose it in Runtimes" },
 	};
 }
 }

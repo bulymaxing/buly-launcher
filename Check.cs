@@ -36,7 +36,7 @@ public static class Parts {
 		{ "kyty_emulator.exe", "cd8a5dd4d78f83f1e26e9f1a26a199ccab813245d39870f573ef19909f2d2616" }
 	};
 	static Part P(string name, string text, bool optional, params string[] files) { return new Part { Name = name, Text = text, Optional = optional, Files = files }; }
-	public const string Unlocker = "MFG Unlocker";
+	public const string Unlocker = "MFG Unlocker", Dlss5 = "DLSS 5";
 	public static Part[] List() {
 		return new[] {
 			P("NHL 27 emulator", "KytyPS5 build that runs the game.", false, "kyty_emulator.exe"),
@@ -48,10 +48,11 @@ public static class Parts {
 			P("Vulkan", "Comes with the graphics driver.", false, "system:vulkan-1.dll"),
 			P("Intel XeSS", "XeSS upscaling.", true, "libxess.dll"),
 			P(Unlocker, "Frame generation on RTX 20 and 30.", true, "root:addons\\mfg-unlocker\\MFGUnlocker.dll"),
-			P("DLSS 5", "Neural rendering. Download the file in Faceoff.", true, "nvngx.dll_dlssnr.dll", "root:addons\\dlss5\\nvngx_dlssnr.dll"),
+			P(Dlss5, "Neural rendering, experimental. Needs your own nvngx_dlssnr.dll.", true, "nvngx.dll_dlssnr.dll", "root:addons\\dlss5\\nvngx_dlssnr.dll"),
 		};
 	}
 	static string Locate(string file, string root, string build) {
+		if (file.EndsWith("nvngx_dlssnr.dll") && File.Exists(Path.Combine(root, "addons", "dlss5", "own", "nvngx_dlssnr.dll"))) return Path.Combine(root, "addons", "dlss5", "own", "nvngx_dlssnr.dll");
 		return file.StartsWith("system:") ? Path.Combine(Environment.SystemDirectory, file.Substring(7)) : file.StartsWith("root:") ? Path.Combine(root, file.Substring(5).Replace('\\', Path.DirectorySeparatorChar)) : Path.Combine(root, "builds", build, file);
 	}
 	static string Hash(string path) {

@@ -407,6 +407,13 @@ public static class Core {
 		WriteText(Path.Combine(root, Saved), Indent(Json().Serialize(All.Where(x => !x.Pref && x.Kind != Kind.File).ToDictionary(x => x.Id, x => (object)v[x.Id]))) + "\n");
 	}
 
+	public static void SelectBuild(string root, string id) { var path = Path.Combine(root, "faceoff.json"); var d = ReadObject(path); d["build"] = id; WriteText(path, Indent(Json().Serialize(d)) + "\n"); }
+	// Keys and buttons, kept where the emulator package keeps them. null = the defaults.
+	public static void SetMap(string root, string kind, IDictionary<string, string> map) {
+		var path = Path.Combine(root, "faceoff.json"); var d = ReadObject(path); var x = Child(d, "settings") ?? new Dictionary<string, object>();
+		if (map == null) x.Remove(kind); else x[kind] = map.ToDictionary(a => a.Key, a => (object)a.Value);
+		d["settings"] = x; WriteText(path, Indent(Json().Serialize(d)) + "\n");
+	}
 	// Settings from before the first change.
 	public static bool HasOriginal(string root) { return File.Exists(Path.Combine(root, Backup)); }
 	public static Dictionary<string, string> Original(string root) {
@@ -507,6 +514,13 @@ public static class Core {
 			if (Same(copy, kept)) File.Delete(copy); // only a copy of the same file, nothing foreign
 		}
 		File.Delete(kept);
+	}
+	// The player's own DLSS 5 file. The emulator looks for it in addons/dlss5/own first.
+	public static void SetDlss5(string root, string source) {
+		var x = new FileInfo(source); if (x.Length < 20 << 20 || x.Length > 1L << 30) throw new InvalidDataException("This is not nvngx_dlssnr.dll, the size does not fit.");
+		using (var f = File.OpenRead(source)) if (f.ReadByte() != 'M' || f.ReadByte() != 'Z') throw new InvalidDataException("This is not nvngx_dlssnr.dll.");
+		var v = System.Diagnostics.FileVersionInfo.GetVersionInfo(source); if (((v.FileDescription ?? "") + (v.ProductName ?? "") + (v.InternalName ?? "") + (v.OriginalFilename ?? "")).IndexOf("DLSS", StringComparison.OrdinalIgnoreCase) < 0) throw new InvalidDataException("This is not nvngx_dlssnr.dll by NVIDIA.");
+		var to = Path.Combine(root, "addons", "dlss5", "own"); Directory.CreateDirectory(to); File.Copy(source, Path.Combine(to, "nvngx_dlssnr.dll"), true);
 	}
 	public static void SetUnlocker(string root, string source) {
 		if (new FileInfo(source).Length > 64 << 20) throw new InvalidDataException("This is not MFGUnlocker.dll, the file is too big.");

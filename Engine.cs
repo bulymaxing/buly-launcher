@@ -26,25 +26,58 @@ public static class Engine {
 	// tell(0, MB done, MB total), tell(1, file, total) while unpacking. The finished folder appears only at the end, so an interruption breaks nothing.
 	public static string Get(string home, Action<int, int, int> tell) {
 		if (Directory.Exists(home) && Directory.EnumerateFileSystemEntries(home).Any()) throw new IOException("the folder " + Folder + " already has files in it");
+		var work = home + ".new";
+		try { var files = Fetch(work, Newest(), tell); if (Directory.Exists(home)) Directory.Delete(home); Directory.Move(files, home); Hide(home); return home; }
+		finally { try { Directory.Delete(work, true); } catch { } }
+	}
+	public class Release { public string Version, Url, Sum; public long Size; }
+	// The version of the package that is on the PC: the top one in its list of changes.
+	public static string Installed(string root) {
+		try { using (var x = new StreamReader(Path.Combine(root, "CHANGELOG.md"))) for (int i = 0; i < 60; i++) { var l = x.ReadLine(); if (l == null) break; var m = Regex.Match(l, @"^#+ .*?\bv?(\d+\.\d+(?:\.\d+)?)\b"); if (m.Success) return m.Groups[1].Value; } } catch { }
+		return null;
+	}
+	public static bool Newer(string a, string b) { Version x, y; return Version.TryParse(a ?? "", out x) && Version.TryParse(b ?? "", out y) && x > y; }
+	// Puts the newest package over the one on the PC, also to repair it. Saves, shaders, settings and older builds stay.
+	public static string Renew(string root, Release what, Action<int, int, int> tell) {
+		var work = root.TrimEnd('\\', '/') + ".new"; string set = null;
+		try {
+			var files = Fetch(work, what, tell); int i = 0;
+			foreach (var dir in Directory.GetDirectories(Path.Combine(files, "builds"))) {
+				var id = Path.GetFileName(dir); if (!File.Exists(Path.Combine(dir, "kyty_emulator.exe"))) continue; if (set == null || Rank(id) > Rank(set)) set = id;
+				var to = Path.Combine(root, "builds", id); if (!Directory.Exists(to)) { Directory.Move(dir, to); continue; }
+				var all = Directory.GetFiles(dir, "*", SearchOption.AllDirectories);
+				foreach (var f in all) { var rel = f.Substring(dir.Length + 1); tell(2, ++i, all.Length); if (rel.Equals("cfgGlobal.json", StringComparison.OrdinalIgnoreCase)) continue; Put(f, Path.Combine(to, rel)); }
+			}
+			foreach (var dir in Directory.GetDirectories(files)) if (!Path.GetFileName(dir).Equals("builds", StringComparison.OrdinalIgnoreCase)) foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)) Put(f, Path.Combine(root, f.Substring(files.Length + 1)));
+			foreach (var f in Directory.GetFiles(files)) Put(f, Path.Combine(root, Path.GetFileName(f)));
+			if (set != null) Core.SelectBuild(root, set); return set;
+		} finally { try { Directory.Delete(work, true); } catch { } }
+	}
+	static int Rank(string id) { int n; return int.TryParse(Regex.Match(id, @"\d+").Value, out n) ? n : 0; } // rc100 is newer than rc99
+	static void Put(string from, string to) { Directory.CreateDirectory(Path.GetDirectoryName(to)); var side = to + ".new"; File.Copy(from, side, true); if (File.Exists(to)) File.Delete(to); File.Move(side, to); }
+	public static Release Newest() {
 		string text; using (var r = Open(Api)) using (var s = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) text = s.ReadToEnd();
 		var release = new JavaScriptSerializer { MaxJsonLength = 20000000 }.DeserializeObject(text) as Dictionary<string, object>; object list; string url = null, want = null; long size = 0;
 		if (release != null && release.TryGetValue("assets", out list)) foreach (var x in ((object[])list).OfType<Dictionary<string, object>>()) {
 			if (!Regex.IsMatch(Convert.ToString(x["name"]), @"^Faceoff-v[\d.]+\.zip$", RegexOptions.IgnoreCase)) continue;
 			object d; url = Convert.ToString(x["browser_download_url"]); size = Convert.ToInt64(x["size"]); want = x.TryGetValue("digest", out d) ? Convert.ToString(d) : "";
 		}
-		if (url == null) throw new IOException("the Faceoff page has no download right now");
-		if (!url.StartsWith(From, StringComparison.OrdinalIgnoreCase)) throw new IOException("the download address is not Faceoff's");
-		var ok = Regex.Match(want, "^sha256:([0-9a-fA-F]{64})$"); if (!ok.Success) throw new IOException("the download has no checksum, get Faceoff by hand");
-		try { if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(home))).AvailableFreeSpace < 3L << 30) throw new IOException("there is less than 3 GB free on this drive"); } catch (ArgumentException) { }
-		var work = home + ".new"; if (Directory.Exists(work)) Directory.Delete(work, true); Directory.CreateDirectory(work); Hide(work); var zip = Path.Combine(work, "faceoff.zip");
-		try {
+		if (url == null) throw new IOException("the page has no download right now");
+		if (!url.StartsWith(From, StringComparison.OrdinalIgnoreCase)) throw new IOException("the download address is wrong");
+		var ok = Regex.Match(want, "^sha256:([0-9a-fA-F]{64})$"); if (!ok.Success) throw new IOException("the download has no checksum");
+		return new Release { Url = url, Size = size, Sum = ok.Groups[1].Value, Version = Regex.Match(url, @"Faceoff-v([\d.]+)\.zip$", RegexOptions.IgnoreCase).Groups[1].Value };
+	}
+	static string Fetch(string work, Release what, Action<int, int, int> tell) { // the unpacked files
+		string url = what.Url; long size = what.Size;
+		try { if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(work))).AvailableFreeSpace < 3L << 30) throw new IOException("there is less than 3 GB free on this drive"); } catch (ArgumentException) { }
+		if (Directory.Exists(work)) Directory.Delete(work, true); Directory.CreateDirectory(work); Hide(work); var zip = Path.Combine(work, "faceoff.zip");
 			using (var sha = SHA256.Create()) {
 				using (var r = Open(url)) using (var s = r.GetResponseStream()) using (var f = File.Create(zip)) {
 					var b = new byte[1 << 17]; int n; long have = 0; int last = -1;
 					while ((n = s.Read(b, 0, b.Length)) > 0) { f.Write(b, 0, n); sha.TransformBlock(b, 0, n, null, 0); have += n; if (have > size) throw new IOException("the download is longer than it should be"); int mb = (int)(have >> 20); if (mb != last) { last = mb; tell(0, mb, (int)(size >> 20)); } }
 					sha.TransformFinalBlock(b, 0, 0);
 				}
-				if (!BitConverter.ToString(sha.Hash).Replace("-", "").Equals(ok.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) throw new IOException("the download is damaged, try again");
+				if (!BitConverter.ToString(sha.Hash).Replace("-", "").Equals(what.Sum, StringComparison.OrdinalIgnoreCase)) throw new IOException("the download is damaged, try again");
 			}
 			var files = Path.Combine(work, "files"); Directory.CreateDirectory(files); var full = Path.GetFullPath(files) + Path.DirectorySeparatorChar;
 			using (var z = ZipFile2(zip)) {
@@ -56,9 +89,8 @@ public static class Engine {
 					Directory.CreateDirectory(Path.GetDirectoryName(to)); using (var a = e.Open()) using (var b = File.Create(to)) a.CopyTo(b);
 				}
 			}
-			if (!Core.IsFaceoffFolder(files)) throw new IOException("the download does not look like Faceoff");
-			if (Directory.Exists(home)) Directory.Delete(home); Directory.Move(files, home); Hide(home); return home;
-		} finally { try { Directory.Delete(work, true); } catch { } }
+			if (!Core.IsFaceoffFolder(files)) throw new IOException("the download does not look like the emulator package");
+			return files;
 	}
 	static ZipArchive ZipFile2(string path) { return new ZipArchive(File.OpenRead(path), ZipArchiveMode.Read); }
 
@@ -100,6 +132,22 @@ public static class Finder {
 			var about = Path.Combine(dir, "sce_sys", "param.json"); if (!File.Exists(about) || new FileInfo(about).Length > 1 << 20) return true;
 			var text = File.ReadAllText(about); return text.IndexOf("NHL", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("PPSA34063", StringComparison.OrdinalIgnoreCase) >= 0;
 		} catch { return false; }
+	}
+	// What a complete game folder would still need. Only names, nothing is opened.
+	public static string Missing(string dir) {
+		var gone = new List<string>();
+		try {
+			foreach (var x in new[] { "eboot.bin", "Engine.Render.Core2.PlatformPs5.prx" }) if (!File.Exists(Path.Combine(dir, x)) || new FileInfo(Path.Combine(dir, x)).Length == 0) gone.Add(x);
+			foreach (var x in new[] { "sce_module", "sce_sys" }) if (!Directory.Exists(Path.Combine(dir, x))) gone.Add(x);
+			var packs = Directory.GetFiles(dir, "ampr_zstd-*.pak").Select(f => new FileInfo(f)).ToList();
+			if (packs.Count == 0 && !Directory.Exists(Path.Combine(dir, "Data"))) gone.Add("Data");
+			if (packs.Count > 0) {
+				if (!File.Exists(Path.Combine(dir, "ampr_zstd.index"))) gone.Add("ampr_zstd.index");
+				var numbers = packs.Where(f => f.Length > 0).Select(f => { int n; return int.TryParse(Path.GetFileNameWithoutExtension(f.Name).Substring(10), out n) ? n : -1; }).Where(n => n >= 0).ToList();
+				if (numbers.Count > 0) for (int i = 0; i <= numbers.Max(); i++) if (!numbers.Contains(i)) gone.Add("ampr_zstd-" + i.ToString("000") + ".pak");
+			}
+		} catch { }
+		return gone.Count == 0 ? null : string.Join(", ", gone.Take(3)) + (gone.Count > 3 ? " and " + (gone.Count - 3) + " more" : "");
 	}
 	// Somebody picks the folder above by mistake: look two levels down.
 	public static string Near(string dir) {

@@ -20,6 +20,14 @@ try {
   [Tuner.Engine]::Api = 'http://127.0.0.1:8208/latest'; [Tuner.Engine]::From = 'http://127.0.0.1:8208/'; $tell = [Action[int,int,int]] { param($a, $b, $c) }
   $home2 = "$root\with spaces\engine"; New-Item -ItemType Directory (Split-Path $home2) | Out-Null; [Tuner.Engine]::Get($home2, $tell) | Out-Null
   Ok ((Test-Path "$home2\builds\rc99\kyty_emulator.exe") -and ((Get-Item -Force $home2).Attributes -band 'Hidden')) 'Faceoff downloaded and hidden'
+  # A newer package over it: the emulator changes, saves, settings and the shader store stay
+  New-Item -ItemType Directory "$home2\_SaveData","$home2\_PipelineCache" | Out-Null; Set-Content "$home2\_SaveData\my.sav" save; Set-Content "$home2\_PipelineCache\s" shaders; Set-Content "$home2\builds\rc99\cfgGlobal.json" mine; Set-Content "$home2\faceoff.json" '{"build":"rc99","settings":{"keys":{"Cross":"X"}}}'
+  Set-Content "$fake\builds\rc99\kyty_emulator.exe" newer; Set-Content "$fake\builds\rc99\cfgGlobal.json" theirs; New-Item -ItemType Directory "$fake\builds\rc100" | Out-Null; Set-Content "$fake\builds\rc100\kyty_emulator.exe" next; Set-Content "$fake\builds\rc100\cfgGlobal.json" theirs; Set-Content "$fake\CHANGELOG.md" "# Changes`n`n## v9.9.10`ntext"
+  Compress-Archive "$fake\*" "$pub\Faceoff-v9.9.10.zip"; $hash = (Get-FileHash "$pub\Faceoff-v9.9.10.zip").Hash.ToLower(); $size = (Get-Item "$pub\Faceoff-v9.9.10.zip").Length
+  Set-Content -Encoding ASCII "$pub\latest" "{`"assets`":[{`"name`":`"Faceoff-v9.9.10.zip`",`"size`":$size,`"digest`":`"sha256:$hash`",`"browser_download_url`":`"http://127.0.0.1:8208/Faceoff-v9.9.10.zip`"}]}"
+  $new = [Tuner.Engine]::Newest(); [Tuner.Engine]::Renew($home2, $new, $tell) | Out-Null; $j = Get-Content "$home2\faceoff.json" -Raw | ConvertFrom-Json
+  Ok ($new.Version -eq '9.9.10' -and [Tuner.Engine]::Installed($home2) -eq '9.9.10' -and [Tuner.Engine]::Newer('9.9.10', '9.9.9') -and (Get-Content "$home2\builds\rc99\kyty_emulator.exe") -eq 'newer' -and (Test-Path "$home2\builds\rc100\kyty_emulator.exe") -and $j.build -eq 'rc100') 'emulator updated'
+  Ok ((Get-Content "$home2\_SaveData\my.sav") -eq 'save' -and (Get-Content "$home2\_PipelineCache\s") -eq 'shaders' -and (Get-Content "$home2\builds\rc99\cfgGlobal.json") -eq 'mine' -and $j.settings.keys.Cross -eq 'X' -and -not (Test-Path "$home2.new")) 'saves, shaders and settings stay'
 } finally { Stop-Process $web.Id -Force }
 $old = "$root\NHL"; New-Item -ItemType Directory "$old\builds","$old\_SaveData" | Out-Null; 'Faceoff.exe','BULY.exe','_SaveData\s.bin','other.txt' | ForEach-Object { Set-Content "$old\$_" x }
 [Tuner.Engine]::Tidy($old, "$old\engine") | Out-Null; Ok (((Get-ChildItem $old).Name -join ',') -eq 'BULY.exe,other.txt' -and (Test-Path "$old\engine\_SaveData\s.bin")) 'tidy up'
