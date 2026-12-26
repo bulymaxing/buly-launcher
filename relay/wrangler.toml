@@ -1,0 +1,20 @@
+name = "buly-reports"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+send_metrics = false
+
+[observability]
+enabled = false
+
+# At most 4 reports a minute from one address and 30 a minute from everybody.
+[[ratelimits]]
+name = "ONE"
+namespace_id = "2701"
+simple = { limit = 4, period = 60 }
+
+[[ratelimits]]
+name = "ALL"
+namespace_id = "2702"
+simple = { limit = 30, period = 60 }
