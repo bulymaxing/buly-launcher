@@ -1,0 +1,53 @@
+name: Engine
+on:
+  push: { branches: [engine] }
+permissions: { contents: read }
+concurrency: { group: engine, cancel-in-progress: true }
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env: { SCCACHE_GHA_ENABLED: "true" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: buly }
+      - name: Get the source at the exact commit
+        shell: bash
+        run: |
+          mapfile -t s < <(tr -d '\r' < buly/source.txt)
+          git clone -q --depth 1 --branch "${s[1]}" "${s[0]}" src
+          test "$(git -C src rev-parse HEAD)" = "${s[2]}"
+          git -C src submodule update -q --init --recursive --depth 1 --jobs 6
+          for p in buly/patches/*.patch; do [ -e "$p" ] || continue; echo "patch $p"; git -C src apply --whitespace=nowarn "../$p"; done
+      - name: Get the SDKs of the upscalers from their makers
+        shell: bash
+        run: |
+          git -c advice.detachedHead=false clone -q --depth 1 --branch v310.9.16 https://github.com/NVIDIA/DLSS sdk/dlss
+          git -c advice.detachedHead=false clone -q --depth 1 --branch v2.0.2 https://github.com/intel/xess sdk/xess
+          curl -sSfL --retry 3 -o sl.zip https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip
+          mkdir -p sdk/sl; 7z x -y -osdk/sl sl.zip > /dev/null; ls sdk/sl sdk/dlss sdk/xess
+          curl -sSfL --retry 3 -o gl.zip https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip
+          mkdir -p sdk/gl; 7z x -y -osdk/gl gl.zip > /dev/null; echo "$PWD/sdk/gl/bin" | sed 's#^/\(.\)/#\1:/#' >> "$GITHUB_PATH"
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Configure
+        shell: bash
+        run: |
+          clang-cl --version | head -1; v=$(clang-cl --version | sed -nE '1s/.*version ([0-9.]+).*/\1/p'); r="$(pwd -W)"
+          case "$v" in 19.*) p=nhl27-clang19.profdata;; 22.*) p=nhl27.profdata;; *) echo "::error::no speed profile for clang $v"; exit 1;; esac
+          sl="$r/sdk/sl"; [ -e "$sl/include/sl.h" ] || sl="$(dirname "$(dirname "$(find "$r/sdk/sl" -name sl.h | head -1)")")"
+          cmake -S src -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DKYTY_BUILD_LAUNCHER=OFF -DKYTY_BUILD_ORIGIN=Fork -DKYTY_BUILD_REPOSITORY="$GITHUB_REPOSITORY" \
+            -DKYTY_ARCH_AVX2=ON -DKYTY_PGO=use -DKYTY_PGO_PROFILE="$r/src/tools/pgo/$p" -DKYTY_PGO_PROFILE_COMPILER="$v" \
+            -DKYTY_ENABLE_DLSS=ON -DDLSS_SDK_DIR="$r/sdk/dlss" -DKYTY_ENABLE_DLSSG=ON -DSTREAMLINE_SDK_DIR="$sl" -DKYTY_ENABLE_XESS=ON -DXESS_SDK_DIR="$r/sdk/xess"
+      - name: Build
+        shell: bash
+        run: cmake --build out --target kyty_emulator --parallel 2>&1 | grep -vE '^\[[0-9]+/[0-9]+\] (Building|Linking)' | tail -200; exit ${PIPESTATUS[0]}
+      - name: Does it start?
+        shell: bash
+        run: |
+          e=$(find out -name kyty_emulator.exe | head -1); ls -la "$(dirname "$e")" | grep -iE 'exe|dll'; sha256sum "$e"
+          mkdir -p pack; cp "$e" pack/; cp src/3rdparty/winpthread/bin/libwinpthread-1.dll pack/; cp src/LICENSE pack/LICENSE; cp buly/source.txt pack/SOURCE.txt
+          cd pack; (timeout 60 ./kyty_emulator.exe --help || echo "exit $?") 2>&1 | head -60
+      - uses: actions/upload-artifact@v4
+        with: { name: BULY-engine, path: pack, retention-days: 14 }

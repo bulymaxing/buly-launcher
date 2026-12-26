@@ -1,0 +1,3 @@
+https://github.com/MatusRiedl/nhl27-pc-faceoff
+v0.70.1
+13427c0c236cd08212aa19c4029f2f56f48c2383
