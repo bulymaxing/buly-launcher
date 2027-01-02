@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 namespace Tuner {
 // Updates: the sources are downloaded from the GitHub repository, their checksums are checked and they are built on this PC, the same way as in Build.cmd.
 public static class Updater {
-	public const string Version = "1.11";
+	public const string Version = "1.12";
 	public const string Repo = "bulymaxing/buly-launcher";
 	static readonly Regex Line = new Regex(@"^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9-]*\.(?:cs|cmd|md|ttf|txt))$");
 	public class News { public string Version, Base, Error; public List<string[]> Files = new List<string[]>(); }

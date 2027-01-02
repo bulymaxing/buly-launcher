@@ -63,7 +63,7 @@ public static class Core {
 		S("Graphics", "Scene", "aniso", "Anisotropic filtering", Kind.Env, "", "|4|8|16", "Game default|At least 4×|At least 8×|At least 16×",
 			"Sharper textures at an angle, such as the ice and the boards.", "A little", "", "KYTY_MIN_ANISO"),
 		S("Graphics", "Frame generation", "frame_gen", "Frame generation", Kind.FrameGen, "off", "off|2|3|4", "Off|2×|3×|4×",
-			"Adds generated frames between the real ones. Looks smoother, but the game does not respond faster. Needs DLSS and GPU scheduling (HAGS) turned on in Windows.", "More on screen, fewer real ones", "Adds delay"),
+			"Adds generated frames between the real ones. It looks smoother, but there are fewer real frames and the controls respond slower: an RTX 3060 went from 51 real FPS to 40. 3× and 4× need an RTX 50, or an RTX 40 with the unlocker. Needs DLSS and GPU scheduling (HAGS) in Windows.", "More on screen, fewer real ones", "Adds delay"),
 		S("Graphics", "Frame generation", "unlocker", "Frame generation unlocker DLL", Kind.File, "", "", "",
 			"RTX 20 and 30 can't do frame generation on their own. Pick MFGUnlocker.dll by dashdogy. Faceoff uses it only while frame generation is on. Don't use it online."),
 		S("Graphics", "Frame generation", "reflex", "NVIDIA Reflex", Kind.Env, "", "0||2", "Off|On|On + GPU path",
@@ -126,7 +126,9 @@ public static class Core {
 			upscaler == "xess" ? new[] { "native", "uqplus", "uquality", "quality", "balanced", "performance", "ultraperf" } :
 			new[] { "native", "quality", "balanced", "performance", "ultraperf" };
 	}
-	public static string[] ValuesOf(Setting x, IDictionary<string, string> v) { return x.Id == "quality" ? QualityValues(v["upscaler"]) : x.Values; }
+	public static string[] ValuesOf(Setting x, IDictionary<string, string> v) { return x.Id == "quality" ? QualityValues(v["upscaler"]) : x.Id == "frame_gen" && OnlyDouble ? x.Values.Take(2).ToArray() : x.Values; }
+	// RTX 20 and 30 make one frame between two real ones. Asked for more, an RTX 3060 still made one.
+	static bool OnlyDouble { get { return new[] { "RTX 20", "RTX 30" }.Any(GpuName.Contains); } }
 	public static string NameOf(Setting x, IDictionary<string, string> v) {
 		var value = v[x.Id];
 		if (x.Id == "quality") {
@@ -320,6 +322,7 @@ public static class Core {
 			}
 			// A nonsense value: Faceoff would use the default, so do we.
 			if (x.Kind != Kind.Int && x.Id != "quality" && !x.Values.Contains(v[x.Id])) v[x.Id] = x.Default;
+			if (x.Kind == Kind.FrameGen && v[x.Id] != "off" && !ValuesOf(x, v).Contains(v[x.Id])) v[x.Id] = "2";
 		}
 		if (v["quality"] != "custom" && !QualityValues(v["upscaler"]).Contains(v["quality"])) v["quality"] = QualityValues(v["upscaler"])[0];
 	}

@@ -79,6 +79,26 @@ static class Pc {
 	}
 	public static bool Runtime = true;
 	static object Reg(string path, string name) { using (var key = Registry.LocalMachine.OpenSubKey(path)) return key == null ? null : key.GetValue(name); }
+	// What Windows really uses. The registry has a value only after someone changed the switch by hand.
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Adapter { [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; public uint Handle, Low; public int High; public uint Source; }
+	[StructLayout(LayoutKind.Sequential)] struct Question { public uint Handle; public int Type; public IntPtr Data; public uint Size; }
+	[DllImport("gdi32.dll")] static extern int D3DKMTOpenAdapterFromGdiDisplayName(ref Adapter a);
+	[DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(ref Question q);
+	[DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref uint handle);
+	static bool? Scheduling() {
+		bool? result = null;
+		try {
+			foreach (var screen in Screen.AllScreens) {
+				var a = new Adapter { Name = screen.DeviceName }; if (D3DKMTOpenAdapterFromGdiDisplayName(ref a) != 0) continue;
+				var data = Marshal.AllocHGlobal(4);
+				try {
+					Marshal.WriteInt32(data, 0); var q = new Question { Handle = a.Handle, Type = 70, Data = data, Size = 4 }; // KMTQAITYPE_WDDM_2_7_CAPS, bit 1 = on
+					if (D3DKMTQueryAdapterInfo(ref q) == 0) { bool on = (Marshal.ReadInt32(data) & 2) != 0; if (on) return true; result = false; }
+				} finally { Marshal.FreeHGlobal(data); D3DKMTCloseAdapter(ref a.Handle); }
+			}
+		} catch { }
+		return result;
+	}
 	public static void Read() {
 		try {
 			const string Class = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
@@ -111,7 +131,7 @@ static class Pc {
 		try { Saver = Convert.ToString(Reg(@"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes", "ActivePowerScheme")).ToLowerInvariant() == "a1841308-3541-4fab-bc81-f71556f20b4a"; } catch { }
 		try { var number = Convert.ToInt32(Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber")); Os = (number >= 22000 ? "Windows 11" : "Windows 10") + " · " + number; } catch { }
 		try { Cpu = Convert.ToString(Reg(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")).Trim(); } catch { }
-		try { var mode = Reg(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode"); if (mode != null) Hags = Convert.ToInt32(mode) == 2; } catch { }
+		try { var mode = Reg(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode"); Hags = Scheduling() ?? (mode != null ? Convert.ToInt32(mode) == 2 : (bool?)null); } catch { }
 		try { var m = new Memory(); if (GlobalMemoryStatusEx(m)) { Ram = m.Ram / 1073741824.0; Commit = m.Commit / 1073741824.0; } } catch { }
 		try { var dc = GetDC(IntPtr.Zero); Hz = GetDeviceCaps(dc, 116); ReleaseDC(IntPtr.Zero, dc); } catch { }
 		try { if (Environment.OSVersion.Platform == PlatformID.Win32NT) Runtime = File.Exists(Path.Combine(Environment.SystemDirectory, "vcruntime140_1.dll")) && File.Exists(Path.Combine(Environment.SystemDirectory, "msvcp140.dll")); } catch { }
@@ -430,7 +450,7 @@ class MainForm : Form {
 		t(!rtss, "Overlays", rtss ? "RivaTuner is running and can cause trouble. Close it" : "None that cause trouble");
 		if (root != null) try { double free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(root))).AvailableFreeSpace / 1073741824.0; t(free > 5, "Disk", free.ToString("0") + " GB free" + (free > 5 ? "" : ". Free at least 5 GB")); } catch { }
 		if (v["frame_gen"] != "off") {
-			t(Pc.Hags == true, "GPU scheduling", Pc.Hags == true ? "On" : "Turn on Hardware-accelerated GPU scheduling in Windows");
+			if (Pc.Hags != null) t(Pc.Hags == true, "GPU scheduling", Pc.Hags == true ? "On" : "Turn on Hardware-accelerated GPU scheduling in Windows");
 			t(Pc.Hz > 60 || Pc.Hz < 24, "Frame generation", Pc.Hz > 60 || Pc.Hz < 24 ? "The monitor can show the extra frames" : "The monitor runs at 60 Hz and can't show more frames");
 			if (Pc.Gpu.Contains("RTX 20") || Pc.Gpu.Contains("RTX 30")) t(unlocker, "Frame generation unlocker", unlocker ? "Selected" : "Choose MFGUnlocker.dll in Runtimes");
 		}
